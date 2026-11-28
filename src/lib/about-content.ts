@@ -160,11 +160,11 @@ export const ABOUT_FEATURES: AboutFeature[] = [
     },
     points: [
       {
-        ar: "دعم ملفات Excel وCSV، مع التعرّف التلقائي على أعمدة رقم الإقامة والهوية والاسم",
+        ar: "دعم ملفات Excel وCSV، مع التعرّف التلقائي على أعمدة رقم الإقامة والـ ID والاسم",
         en: "Excel and CSV support, with automatic detection of the Iqama, ID and name columns",
       },
       {
-        ar: "مطابقة كل صف بالمندوب الصحيح عبر رقم الإقامة أو الهوية، من دون تكرار للمناديب",
+        ar: "مطابقة كل صف بالمندوب الصحيح عبر رقم الإقامة أو الـ ID، من دون تكرار للمناديب",
         en: "Every row is matched to the right rider by Iqama or ID number, without creating duplicates",
       },
       {
@@ -402,7 +402,7 @@ export const ABOUT_FEATURES: AboutFeature[] = [
     },
     points: [
       {
-        ar: "بحث برقم الإقامة أو الهوية بلا حساب ولا تسجيل",
+        ar: "بحث برقم الإقامة أو الـ ID بلا حساب ولا تسجيل",
         en: "Look up by Iqama or ID number — no account, no sign-up",
       },
       {
@@ -528,7 +528,7 @@ export const ABOUT_FAQ = {
     {
       q: { ar: "ما صيغ ملفات التقارير المدعومة؟", en: "Which report file formats are supported?" },
       a: {
-        ar: "ملفات Excel وCSV بأي أعمدة. يتعرّف النظام على عمود رقم الإقامة أو الهوية والاسم، ويحفظ باقي الأعمدة كما هي.",
+        ar: "ملفات Excel وCSV بأي أعمدة. يتعرّف النظام على عمود رقم الإقامة أو الـ ID والاسم، ويحفظ باقي الأعمدة كما هي.",
         en: "Excel and CSV files with any columns. The system finds the Iqama or ID and name columns and keeps the rest as they are.",
       },
     },

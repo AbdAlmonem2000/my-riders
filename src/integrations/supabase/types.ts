@@ -105,6 +105,10 @@ export type Database = {
           plan_company_profile_access: boolean
           plan_documents_access: string
           plan_expiry_alerts_access: boolean
+          plan_invoices_access: string
+          plan_deductions_access: string
+          plan_deductions_report_access: boolean
+          plan_salaries_access: string
           plan_letters_access: string
           plan_notifications_access: boolean
           plan_operating_cards_access: boolean
@@ -142,6 +146,10 @@ export type Database = {
           plan_company_profile_access?: boolean
           plan_documents_access?: string
           plan_expiry_alerts_access?: boolean
+          plan_invoices_access?: string
+          plan_deductions_access?: string
+          plan_deductions_report_access?: boolean
+          plan_salaries_access?: string
           plan_letters_access?: string
           plan_notifications_access?: boolean
           plan_operating_cards_access?: boolean
@@ -179,6 +187,10 @@ export type Database = {
           plan_company_profile_access?: boolean
           plan_documents_access?: string
           plan_expiry_alerts_access?: boolean
+          plan_invoices_access?: string
+          plan_deductions_access?: string
+          plan_deductions_report_access?: boolean
+          plan_salaries_access?: string
           plan_letters_access?: string
           plan_notifications_access?: boolean
           plan_operating_cards_access?: boolean
@@ -668,6 +680,117 @@ export type Database = {
           },
         ]
       }
+      payroll_summary_columns: {
+        Row: {
+          column_name: string
+          company_id: string
+          created_at: string
+          created_by: string | null
+          id: string
+          month: number
+          note: string | null
+          role: string
+          year: number
+        }
+        Insert: {
+          column_name: string
+          company_id: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          month: number
+          note?: string | null
+          role: string
+          year: number
+        }
+        Update: {
+          column_name?: string
+          company_id?: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          month?: number
+          note?: string | null
+          role?: string
+          year?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payroll_summary_columns_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payroll_summary_values: {
+        Row: {
+          column_id: string
+          company_id: string
+          row_key: string
+          updated_at: string
+          value: number
+        }
+        Insert: {
+          column_id: string
+          company_id: string
+          row_key: string
+          updated_at?: string
+          value: number
+        }
+        Update: {
+          column_id?: string
+          company_id?: string
+          row_key?: string
+          updated_at?: string
+          value?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payroll_summary_values_column_id_fkey"
+            columns: ["column_id"]
+            isOneToOne: false
+            referencedRelation: "payroll_summary_columns"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      rider_daily_photos: {
+        Row: {
+          company_id: string
+          created_at: string
+          id: string
+          photo_date: string
+          photo_url: string
+          rider_id: string
+        }
+        Insert: {
+          company_id: string
+          created_at?: string
+          id?: string
+          photo_date: string
+          photo_url: string
+          rider_id: string
+        }
+        Update: {
+          company_id?: string
+          created_at?: string
+          id?: string
+          photo_date?: string
+          photo_url?: string
+          rider_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "rider_daily_photos_rider_id_fkey"
+            columns: ["rider_id"]
+            isOneToOne: false
+            referencedRelation: "riders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       riders: {
         Row: {
           area: string | null
@@ -736,6 +859,10 @@ export type Database = {
           expiry_alerts_access: boolean
           expiry_notify_days: number | null
           id: string
+          invoices_access: string
+          deductions_access: string
+          deductions_report_access: boolean
+          salaries_access: string
           letters_access: string
           notifications_access: boolean
           operating_cards_access: boolean
@@ -762,6 +889,10 @@ export type Database = {
           expiry_alerts_access?: boolean
           expiry_notify_days?: number | null
           id?: string
+          invoices_access?: string
+          deductions_access?: string
+          deductions_report_access?: boolean
+          salaries_access?: string
           letters_access?: string
           notifications_access?: boolean
           operating_cards_access?: boolean
@@ -788,6 +919,10 @@ export type Database = {
           expiry_alerts_access?: boolean
           expiry_notify_days?: number | null
           id?: string
+          invoices_access?: string
+          deductions_access?: string
+          deductions_report_access?: boolean
+          salaries_access?: string
           letters_access?: string
           notifications_access?: boolean
           operating_cards_access?: boolean
@@ -809,6 +944,339 @@ export type Database = {
             columns: ["company_id"]
             isOneToOne: false
             referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payroll_invoices: {
+        Row: {
+          company_id: string
+          created_at: string
+          created_by: string | null
+          id: string
+          month: number
+          name: string
+          year: number
+        }
+        Insert: {
+          company_id: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          month: number
+          name: string
+          year: number
+        }
+        Update: {
+          company_id?: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          month?: number
+          name?: string
+          year?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payroll_invoices_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payroll_invoice_sheets: {
+        Row: {
+          company_id: string
+          created_at: string
+          file_name: string
+          headers: Json
+          id: string
+          invoice_id: string
+          rider_count: number
+        }
+        Insert: {
+          company_id: string
+          created_at?: string
+          file_name: string
+          headers?: Json
+          id?: string
+          invoice_id: string
+          rider_count?: number
+        }
+        Update: {
+          company_id?: string
+          created_at?: string
+          file_name?: string
+          headers?: Json
+          id?: string
+          invoice_id?: string
+          rider_count?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payroll_invoice_sheets_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
+            referencedRelation: "payroll_invoices"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payroll_deduction_entries: {
+        Row: {
+          amount: number
+          company_id: string
+          is_manual: boolean
+          kind: string
+          list_id: string
+          month: number
+          row_id: string
+          updated_at: string
+          year: number
+        }
+        Insert: {
+          amount: number
+          company_id: string
+          is_manual?: boolean
+          kind?: string
+          list_id: string
+          month: number
+          row_id: string
+          updated_at?: string
+          year: number
+        }
+        Update: {
+          amount?: number
+          company_id?: string
+          is_manual?: boolean
+          kind?: string
+          list_id?: string
+          month?: number
+          row_id?: string
+          updated_at?: string
+          year?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payroll_deduction_entries_row_id_fkey"
+            columns: ["row_id"]
+            isOneToOne: false
+            referencedRelation: "payroll_deduction_rows"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payroll_deduction_lists: {
+        Row: {
+          company_id: string
+          created_at: string
+          created_by: string | null
+          id: string
+          kind: string
+          month: number | null
+          name: string
+          percent: number | null
+          year: number | null
+        }
+        Insert: {
+          company_id: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          kind?: string
+          month?: number | null
+          name: string
+          percent?: number | null
+          year?: number | null
+        }
+        Update: {
+          company_id?: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          kind?: string
+          month?: number | null
+          name?: string
+          percent?: number | null
+          year?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payroll_deduction_lists_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payroll_deduction_months: {
+        Row: {
+          company_id: string
+          created_at: string
+          list_id: string
+          month: number
+          percent: number | null
+          year: number
+        }
+        Insert: {
+          company_id: string
+          created_at?: string
+          list_id: string
+          month: number
+          percent?: number | null
+          year: number
+        }
+        Update: {
+          company_id?: string
+          created_at?: string
+          list_id?: string
+          month?: number
+          percent?: number | null
+          year?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payroll_deduction_months_list_id_fkey"
+            columns: ["list_id"]
+            isOneToOne: false
+            referencedRelation: "payroll_deduction_lists"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payroll_deduction_rows: {
+        Row: {
+          balance: number
+          company_id: string
+          id: string
+          list_id: string
+          matched_key: string
+          rider_id: string | null
+          updated_at: string
+        }
+        Insert: {
+          balance?: number
+          company_id: string
+          id?: string
+          list_id: string
+          matched_key: string
+          rider_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          balance?: number
+          company_id?: string
+          id?: string
+          list_id?: string
+          matched_key?: string
+          rider_id?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payroll_deduction_rows_list_id_fkey"
+            columns: ["list_id"]
+            isOneToOne: false
+            referencedRelation: "payroll_deduction_lists"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "payroll_deduction_rows_rider_id_fkey"
+            columns: ["rider_id"]
+            isOneToOne: false
+            referencedRelation: "riders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payroll_invoice_columns: {
+        Row: {
+          column_name: string
+          display_order: number
+          formula: Json | null
+          invoice_id: string
+          is_manual: boolean
+          note: string | null
+          role: string
+        }
+        Insert: {
+          column_name: string
+          display_order?: number
+          formula?: Json | null
+          invoice_id: string
+          is_manual?: boolean
+          note?: string | null
+          role?: string
+        }
+        Update: {
+          column_name?: string
+          display_order?: number
+          formula?: Json | null
+          invoice_id?: string
+          is_manual?: boolean
+          note?: string | null
+          role?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payroll_invoice_columns_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
+            referencedRelation: "payroll_invoices"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payroll_invoice_rows: {
+        Row: {
+          column_sources: Json
+          company_id: string
+          created_at: string
+          data: Json
+          id: string
+          invoice_id: string
+          matched_key: string
+          rider_id: string | null
+          updated_at: string
+        }
+        Insert: {
+          column_sources?: Json
+          company_id: string
+          created_at?: string
+          data?: Json
+          id?: string
+          invoice_id: string
+          matched_key: string
+          rider_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          column_sources?: Json
+          company_id?: string
+          created_at?: string
+          data?: Json
+          id?: string
+          invoice_id?: string
+          matched_key?: string
+          rider_id?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payroll_invoice_rows_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
+            referencedRelation: "payroll_invoices"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "payroll_invoice_rows_rider_id_fkey"
+            columns: ["rider_id"]
+            isOneToOne: false
+            referencedRelation: "riders"
             referencedColumns: ["id"]
           },
         ]
@@ -907,6 +1375,10 @@ export type Database = {
           documents_access: string
           email: string
           expiry_alerts_access: boolean
+          invoices_access: string
+          deductions_access: string
+          deductions_report_access: boolean
+          salaries_access: string
           last_sign_in_at: string | null
           letters_access: string
           notifications_access: boolean
@@ -943,6 +1415,10 @@ export type Database = {
       get_member_riders_delete_access: { Args: { _user_id: string }; Returns: boolean }
       get_member_riders_block_access: { Args: { _user_id: string }; Returns: boolean }
       get_member_reports_access: { Args: { _user_id: string }; Returns: string }
+      get_member_invoices_access: { Args: { _user_id: string }; Returns: string }
+      get_member_deductions_access: { Args: { _user_id: string }; Returns: string }
+      get_member_salaries_access: { Args: { _user_id: string }; Returns: string }
+      get_member_deductions_report_access: { Args: { _user_id: string }; Returns: boolean }
       get_member_documents_access: { Args: { _user_id: string }; Returns: string }
       get_member_letters_access: { Args: { _user_id: string }; Returns: string }
       get_member_notifications_access: { Args: { _user_id: string }; Returns: boolean }
@@ -957,6 +1433,10 @@ export type Database = {
       get_company_plan_overview_access: { Args: { _company_id: string }; Returns: boolean }
       get_company_plan_riders_access: { Args: { _company_id: string }; Returns: string }
       get_company_plan_reports_access: { Args: { _company_id: string }; Returns: string }
+      get_company_plan_invoices_access: { Args: { _company_id: string }; Returns: string }
+      get_company_plan_deductions_access: { Args: { _company_id: string }; Returns: string }
+      get_company_plan_salaries_access: { Args: { _company_id: string }; Returns: string }
+      get_company_plan_deductions_report_access: { Args: { _company_id: string }; Returns: boolean }
       get_company_plan_documents_access: { Args: { _company_id: string }; Returns: string }
       get_company_plan_letters_access: { Args: { _company_id: string }; Returns: string }
       get_rider_report: {

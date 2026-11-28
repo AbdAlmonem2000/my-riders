@@ -1,0 +1,1086 @@
+import { useServerFn } from "@tanstack/react-start";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import {
+  ArrowRight,
+  Columns3,
+  Download,
+  Loader2,
+  MinusCircle,
+  MoreVertical,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { supabase } from "@/integrations/supabase/client";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  getInvoiceDetail,
+  getMonthlySummary,
+  addSummaryColumn,
+  setSummaryColumnValues,
+  setSummaryColumnRole,
+  deleteSummaryColumn,
+  computeInvoiceRowTotal,
+  type ColumnRole,
+  type MonthlySummaryManualColumn,
+  type MonthlySummaryRow,
+  type MonthlySummaryResult,
+} from "@/lib/payroll-invoices.functions";
+import {
+  getMonthDeductions,
+  applyDeductionToMonth,
+  removeDeductionFromMonth,
+  setDeductionEntry,
+  syncSalaryCarryover,
+  type MonthDeductionCell,
+  type MonthDeductions,
+} from "@/lib/payroll-deductions.functions";
+import { monthLabel } from "@/lib/month-label";
+import { errText } from "@/lib/error-text";
+import type { Lang, TranslationKey } from "@/lib/i18n";
+import { RiderCount } from "@/components/accounts/page-header";
+import {
+  triggerExcelDownload,
+  buildExportRow,
+  roleSign,
+  IdentitySubtext,
+  STICKY_HEAD,
+  STICKY_CORNER_CHECK,
+  STICKY_CORNER_NAME,
+  STICKY_CHECK_COL,
+  STICKY_NAME_COL,
+  type FillScope,
+  AddColumnDialog,
+  FillColumnDialog,
+  SummaryValueCell,
+  NumberEditCell,
+  SortButton,
+  nextSort,
+  sortRows,
+  type SortState,
+} from "@/components/accounts/shared";
+
+// A salary row with this month's company deductions merged in.
+type SalaryRow = MonthlySummaryRow & {
+  deductions: Record<string, MonthDeductionCell>;
+  // grandTotal (every invoice + the month's manual columns) minus this
+  // month's company deductions — what the rider actually gets.
+  net: number;
+};
+
+const NEGATIVE_BG = "bg-red-50 dark:bg-red-950/40";
+
+// One deduction list's row in the "apply this month" panel: on/off, the
+// percent for the automatic amount, and (re)apply.
+function MonthDeductionControl({
+  list,
+  canEdit,
+  onApply,
+  onRemove,
+  t,
+}: {
+  list: {
+    id: string;
+    name: string;
+    defaultPercent: number | null;
+    applied: boolean;
+    percent: number | null;
+  };
+  canEdit: boolean;
+  onApply: (percent: number | null) => Promise<void>;
+  onRemove: () => Promise<void>;
+  t: (key: TranslationKey) => string;
+}) {
+  const initial = list.applied ? list.percent : list.defaultPercent;
+  const [percent, setPercent] = useState(initial === null ? "" : String(initial));
+  const [busy, setBusy] = useState(false);
+
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const apply = () => {
+    const trimmed = percent.trim();
+    const p = trimmed === "" ? null : Number(trimmed);
+    if (p !== null && (!Number.isFinite(p) || p < 0 || p > 100)) {
+      toast.error(t("invoices.deductionPercentInvalid"));
+      return;
+    }
+    run(() => onApply(p));
+  };
+
+  return (
+    <div
+      className={`flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 ${
+        list.applied ? "border-destructive/40 bg-destructive/5" : ""
+      }`}
+    >
+      <div className="min-w-28 flex-1 text-sm font-medium">
+        {list.name}
+        {list.applied && (
+          <Badge variant="destructive" className="ms-2 text-[10px]">
+            {t("invoices.deductionAppliedBadge")}
+          </Badge>
+        )}
+      </div>
+      <div className="flex items-center gap-1">
+        <Input
+          value={percent}
+          onChange={(e) => setPercent(e.target.value)}
+          disabled={!canEdit || busy}
+          inputMode="decimal"
+          dir="ltr"
+          placeholder={t("invoices.deductionAllPlaceholder")}
+          className="h-8 w-24 text-xs"
+        />
+        <span className="text-xs text-muted-foreground">%</span>
+      </div>
+      {canEdit && (
+        <>
+          <Button size="sm" className="h-8 text-xs" disabled={busy} onClick={apply}>
+            {busy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : list.applied ? (
+              t("invoices.deductionReapply")
+            ) : (
+              t("invoices.deductionApply")
+            )}
+          </Button>
+          {list.applied && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8 text-xs text-destructive"
+              disabled={busy}
+              onClick={() => run(onRemove)}
+            >
+              {t("invoices.deductionRemoveFromMonth")}
+            </Button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+export function MonthlySummaryView({
+  companyId,
+  month,
+  year,
+  canEdit,
+  onBack,
+  t,
+  lang,
+}: {
+  companyId: string;
+  month: string;
+  year: string;
+  canEdit: boolean;
+  onBack?: () => void;
+  t: (key: TranslationKey) => string;
+  lang: Lang;
+}) {
+  const queryClient = useQueryClient();
+  const addSummaryColumnFn = useServerFn(addSummaryColumn);
+  const setSummaryValuesFn = useServerFn(setSummaryColumnValues);
+  const setSummaryRoleFn = useServerFn(setSummaryColumnRole);
+  const deleteSummaryColumnFn = useServerFn(deleteSummaryColumn);
+  const applyDeductionFn = useServerFn(applyDeductionToMonth);
+  const removeDeductionFn = useServerFn(removeDeductionFromMonth);
+  const setDeductionEntryFn = useServerFn(setDeductionEntry);
+  const syncCarryoverFn = useServerFn(syncSalaryCarryover);
+
+  const summaryQueryKey = ["payroll-invoices-summary", companyId, month, year];
+  const summaryQuery = useQuery({
+    queryKey: summaryQueryKey,
+    queryFn: () => getMonthlySummary(supabase, companyId, Number(month), Number(year)),
+  });
+  const refreshSummary = () => queryClient.invalidateQueries({ queryKey: summaryQueryKey });
+
+  const deductionsKey = ["payroll-month-deductions", companyId, month, year];
+  const deductionsQuery = useQuery({
+    queryKey: deductionsKey,
+    queryFn: () => getMonthDeductions(supabase, companyId, Number(month), Number(year)),
+  });
+  const refreshDeductions = async () => {
+    await queryClient.invalidateQueries({ queryKey: deductionsKey });
+    queryClient.invalidateQueries({ queryKey: ["payroll-deduction-lists"] });
+    queryClient.invalidateQueries({ queryKey: ["payroll-deduction-detail"] });
+    queryClient.invalidateQueries({ queryKey: ["payroll-deductions-report"] });
+  };
+  const appliedLists = useMemo(
+    () => (deductionsQuery.data?.lists ?? []).filter((l) => l.applied),
+    [deductionsQuery.data?.lists],
+  );
+
+  const handleApplyDeduction = async (listId: string, percent: number | null) => {
+    try {
+      await applyDeductionFn({
+        data: {
+          listId,
+          month: Number(month),
+          year: Number(year),
+          percent,
+          rowKeys: (summaryQuery.data?.rows ?? []).map((r) => r.key),
+        },
+      });
+      toast.success(t("invoices.deductionAppliedToast"));
+      await refreshDeductions();
+    } catch (err) {
+      toast.error(errText(err, t("invoices.toastCellSaveFailed")));
+    }
+  };
+
+  const handleRemoveDeduction = async (listId: string) => {
+    try {
+      await removeDeductionFn({ data: { listId, month: Number(month), year: Number(year) } });
+      await refreshDeductions();
+    } catch (err) {
+      toast.error(errText(err, t("invoices.toastCellSaveFailed")));
+    }
+  };
+
+  // The same stored amount the deduction's own page shows for this month —
+  // blank goes back to the month's automatic percent.
+  //
+  // A typed amount shows (and the net/totals update) immediately; the save
+  // runs behind it and the month's deductions are re-read in the
+  // background afterwards, instead of the cell spinning until a full reload
+  // of every deduction finished. A failed save rolls the cell back.
+  const handleDeductionSave = async (rowId: string, value: number | null) => {
+    const previous = queryClient.getQueryData<MonthDeductions>(deductionsKey);
+    if (value !== null && previous) {
+      queryClient.setQueryData<MonthDeductions>(deductionsKey, {
+        ...previous,
+        cells: Object.fromEntries(
+          Object.entries(previous.cells).map(([key, byList]) => [
+            key,
+            Object.fromEntries(
+              Object.entries(byList).map(([listId, cell]) => [
+                listId,
+                cell.rowId === rowId ? { ...cell, amount: value, isManual: true } : cell,
+              ]),
+            ),
+          ]),
+        ),
+      });
+    }
+    try {
+      await setDeductionEntryFn({
+        data: { rowId, month: Number(month), year: Number(year), amount: value },
+      });
+      void refreshDeductions();
+    } catch (err) {
+      if (previous) queryClient.setQueryData(deductionsKey, previous);
+      toast.error(errText(err, t("invoices.toastCellSaveFailed")));
+      throw err;
+    }
+  };
+
+  const [negativeOnly, setNegativeOnly] = useState(false);
+  const [sort, setSort] = useState<SortState>(null);
+  const onSort = (key: string) => setSort((s) => nextSort(s, key));
+
+  const [search, setSearch] = useState("");
+  const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
+  const [excludedRows, setExcludedRows] = useState<Set<string>>(new Set());
+  const [extraColumns, setExtraColumns] = useState<Set<string>>(new Set());
+  const [addColumnOpen, setAddColumnOpen] = useState(false);
+  const [fillColumn, setFillColumn] = useState<MonthlySummaryManualColumn | null>(null);
+  const [deletingColumn, setDeletingColumn] = useState<MonthlySummaryManualColumn | null>(null);
+
+  // "For everyone" means every rider currently in the summary (minus any
+  // excluded from view); "selected" means the ticked rows.
+  const targetRowKeys = (scope: FillScope): string[] =>
+    scope === "selected"
+      ? [...selectedRows]
+      : (summaryQuery.data?.rows ?? []).filter((r) => !excludedRows.has(r.key)).map((r) => r.key);
+
+  const parseAmount = (value: string): number | null => {
+    if (value === "") return null;
+    const n = Number(value);
+    if (!Number.isFinite(n)) throw new Error(t("invoices.toastInvalidNumber"));
+    return n;
+  };
+
+  const handleAddSummaryColumn = async (input: {
+    columnName: string;
+    role: ColumnRole;
+    value: string;
+    note: string;
+    scope: FillScope;
+  }) => {
+    try {
+      const value = parseAmount(input.value);
+      await addSummaryColumnFn({
+        data: {
+          month: Number(month),
+          year: Number(year),
+          columnName: input.columnName,
+          role: input.role === "deduction" ? "deduction" : "addition",
+          note: input.note || null,
+          value,
+          rowKeys: value === null ? [] : targetRowKeys(input.scope),
+        },
+      });
+      toast.success(t("invoices.toastColumnAdded"));
+      await refreshSummary();
+    } catch (err) {
+      toast.error(errText(err, t("invoices.toastColumnAddFailed")));
+      throw err;
+    }
+  };
+
+  const handleFillSummaryColumn = async (input: { value: string; scope: FillScope }) => {
+    if (!fillColumn) return;
+    try {
+      const rowKeys = targetRowKeys(input.scope);
+      if (rowKeys.length === 0) return;
+      await setSummaryValuesFn({
+        data: { columnId: fillColumn.id, rowKeys, value: parseAmount(input.value) },
+      });
+      toast.success(t("invoices.toastColumnFilled"));
+      await refreshSummary();
+    } catch (err) {
+      toast.error(errText(err, t("invoices.toastColumnFillFailed")));
+      throw err;
+    }
+  };
+
+  // Same idea as handleDeductionSave: the summary is the heaviest read on
+  // this page (every invoice of the month), so a single cell edit patches
+  // the cached row — its value and the net — instead of re-reading all of
+  // it; the cache is only marked stale for the next visit.
+  const handleSummaryCellSave = async (columnId: string, rowKey: string, value: number | null) => {
+    const previous = queryClient.getQueryData<MonthlySummaryResult>(summaryQueryKey);
+    if (previous) {
+      const col = previous.summaryColumns.find((c) => c.id === columnId);
+      const sign = col?.role === "deduction" ? -1 : 1;
+      queryClient.setQueryData<MonthlySummaryResult>(summaryQueryKey, {
+        ...previous,
+        rows: previous.rows.map((r) => {
+          if (r.key !== rowKey) return r;
+          const before = r.summaryValues[columnId] ?? 0;
+          const summaryValues = { ...r.summaryValues };
+          if (value === null) delete summaryValues[columnId];
+          else summaryValues[columnId] = value;
+          return {
+            ...r,
+            summaryValues,
+            grandTotal: Math.round((r.grandTotal + sign * ((value ?? 0) - before)) * 100) / 100,
+          };
+        }),
+      });
+    }
+    try {
+      await setSummaryValuesFn({ data: { columnId, rowKeys: [rowKey], value } });
+      void queryClient.invalidateQueries({ queryKey: summaryQueryKey, refetchType: "none" });
+    } catch (err) {
+      if (previous) queryClient.setQueryData(summaryQueryKey, previous);
+      toast.error(errText(err, t("invoices.toastCellSaveFailed")));
+      throw err;
+    }
+  };
+
+  const handleSummaryRoleToggle = async (col: MonthlySummaryManualColumn) => {
+    try {
+      await setSummaryRoleFn({
+        data: {
+          columnId: col.id,
+          role: col.role === "addition" ? "deduction" : "addition",
+        },
+      });
+      await refreshSummary();
+    } catch (err) {
+      toast.error(errText(err, t("invoices.toastRoleUpdateFailed")));
+    }
+  };
+
+  const handleDeleteSummaryColumn = async () => {
+    if (!deletingColumn) return;
+    try {
+      await deleteSummaryColumnFn({ data: { columnId: deletingColumn.id } });
+      toast.success(t("invoices.toastColumnDeleted"));
+      await refreshSummary();
+    } catch (err) {
+      toast.error(errText(err, t("invoices.toastColumnDeleteFailed")));
+    } finally {
+      setDeletingColumn(null);
+    }
+  };
+
+  const salaryRows = useMemo((): SalaryRow[] => {
+    const cells = deductionsQuery.data?.cells ?? {};
+    return (summaryQuery.data?.rows ?? []).map((r) => {
+      const deductions = cells[r.key] ?? {};
+      let deducted = 0;
+      for (const l of appliedLists) deducted += deductions[l.id]?.amount ?? 0;
+      return { ...r, deductions, net: Math.round((r.grandTotal - deducted) * 100) / 100 };
+    });
+  }, [summaryQuery.data?.rows, deductionsQuery.data?.cells, appliedLists]);
+
+  const sortValue = (r: SalaryRow, key: string): unknown => {
+    if (key === "name") return r.riderName ?? r.matchedKey;
+    if (key === "net") return r.net;
+    if (key.startsWith("inv:")) return r.totalsByInvoice[key.slice(4)];
+    if (key.startsWith("sc:")) return r.summaryValues[key.slice(3)];
+    if (key.startsWith("ded:")) return r.deductions[key.slice(4)]?.amount;
+    if (key.startsWith("ex:")) {
+      const [invoiceId, columnName] = key.slice(3).split("::");
+      return r.dataByInvoice[invoiceId]?.[columnName];
+    }
+    return null;
+  };
+
+  const visibleRows = useMemo(() => {
+    let rows = salaryRows.filter((r) => !excludedRows.has(r.key));
+    if (negativeOnly) rows = rows.filter((r) => r.net < 0);
+    const q = search.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter(
+        (r) =>
+          (r.riderName ?? "").toLowerCase().includes(q) ||
+          (r.iqamaNumber ?? "").includes(q) ||
+          (r.idNumber ?? "").includes(q) ||
+          (r.matchedKey ?? "").toLowerCase().includes(q),
+      );
+    }
+    return sortRows(rows, sort, sortValue);
+  }, [salaryRows, excludedRows, negativeOnly, search, sort]);
+
+  const negativeCount = useMemo(() => salaryRows.filter((r) => r.net < 0).length, [salaryRows]);
+
+  // A negative salary is recorded on "مديونيات سابقة" as this month's
+  // carryover, so it's deducted in a later month. Kept in step automatically:
+  // whenever the negatives shown here differ from what's recorded, they're
+  // re-synced (new negatives added, amounts updated, riders no longer
+  // negative removed). Only editors write; everyone sees the result.
+  const syncingRef = useRef(false);
+  const [syncError, setSyncError] = useState(false);
+  useEffect(() => {
+    if (!canEdit || syncingRef.current || syncError) return;
+    if (!summaryQuery.data || !deductionsQuery.data) return;
+    if (summaryQuery.isFetching || deductionsQuery.isFetching) return;
+    const desired = new Map<
+      string,
+      { riderId: string | null; matchedKey: string; amount: number }
+    >();
+    for (const r of salaryRows) {
+      if (r.net >= 0) continue;
+      desired.set(r.key, {
+        riderId: r.riderId,
+        matchedKey: r.riderId
+          ? (r.iqamaNumber ?? r.idNumber ?? r.riderId)
+          : (r.matchedKey ?? r.key.replace(/^u:/, "")),
+        amount: Math.round(-r.net * 100) / 100,
+      });
+    }
+    const recorded = deductionsQuery.data.carryovers;
+    const recordedKeys = Object.keys(recorded);
+    const inSync =
+      recordedKeys.length === desired.size &&
+      recordedKeys.every((k) => {
+        const d = desired.get(k);
+        return d !== undefined && Math.abs(d.amount - recorded[k]) < 0.005;
+      });
+    if (inSync) return;
+    syncingRef.current = true;
+    syncCarryoverFn({
+      data: { month: Number(month), year: Number(year), items: [...desired.values()] },
+    })
+      .then(() => refreshDeductions())
+      .catch((err) => {
+        setSyncError(true);
+        toast.error(errText(err, t("invoices.carryoverSyncFailed")));
+      })
+      .finally(() => {
+        syncingRef.current = false;
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    canEdit,
+    salaryRows,
+    summaryQuery.data,
+    summaryQuery.isFetching,
+    deductionsQuery.data,
+    deductionsQuery.isFetching,
+    syncError,
+  ]);
+  const deductionTotals = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const r of salaryRows) {
+      for (const l of appliedLists)
+        out[l.id] = (out[l.id] ?? 0) + (r.deductions[l.id]?.amount ?? 0);
+    }
+    return out;
+  }, [salaryRows, appliedLists]);
+
+  const extraColumnList = useMemo(() => {
+    if (!summaryQuery.data) return [];
+    return [...extraColumns].map((key) => {
+      const [invoiceId, columnName] = key.split("::");
+      const invoiceName = summaryQuery.data!.invoices.find((i) => i.id === invoiceId)?.name ?? "";
+      return { key, invoiceId, columnName, invoiceName };
+    });
+  }, [summaryQuery.data, extraColumns]);
+
+  const handleExport = async () => {
+    const data = summaryQuery.data;
+    if (!data) return;
+    const summaryRows = visibleRows.map((r) => {
+      const middle: Record<string, unknown> = {};
+      for (const inv of data.invoices) middle[inv.name] = r.totalsByInvoice[inv.id] ?? "";
+      for (const ec of extraColumnList) {
+        middle[`${ec.invoiceName} — ${ec.columnName}`] =
+          r.dataByInvoice[ec.invoiceId]?.[ec.columnName] ?? "";
+      }
+      for (const sc of data.summaryColumns) {
+        middle[`${sc.columnName} (${roleSign(sc.role)})`] = r.summaryValues[sc.id] ?? "";
+      }
+      for (const dl of appliedLists) {
+        middle[`${dl.name} (−)`] = r.deductions[dl.id]?.amount ?? "";
+      }
+      middle[t("invoices.netSalaryLabel")] = r.net;
+      return buildExportRow(
+        {
+          riderName: r.riderName,
+          iqamaNumber: r.iqamaNumber,
+          idNumber: r.idNumber,
+          area: r.area,
+          matchedKey: r.matchedKey ?? "",
+        },
+        middle,
+        t,
+      );
+    });
+    const sheets = [{ name: t("invoices.summarySheetName"), rows: summaryRows }];
+    for (const inv of data.invoices) {
+      const detail = await getInvoiceDetail(supabase, inv.id);
+      const columnRoles: Record<string, ColumnRole> = {};
+      for (const c of detail.columns) columnRoles[c.columnName] = c.role;
+      const invRows = detail.rows.map((r) => {
+        const middle: Record<string, unknown> = {};
+        for (const c of detail.columns) middle[c.columnName] = r.data[c.columnName] ?? "";
+        middle[t("invoices.totalLabel")] = computeInvoiceRowTotal(r.data, columnRoles);
+        return buildExportRow(r, middle, t);
+      });
+      sheets.push({ name: inv.name, rows: invRows });
+    }
+    triggerExcelDownload(sheets, monthLabel(Number(month), Number(year), lang));
+  };
+
+  return (
+    <div className="space-y-4">
+      {onBack && (
+        <Button variant="ghost" size="sm" onClick={onBack} className="gap-1.5">
+          <ArrowRight className="h-4 w-4" />
+          {t("invoices.backButton")}
+        </Button>
+      )}
+
+      {summaryQuery.isLoading ? (
+        <div className="flex justify-center py-10">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      ) : !summaryQuery.data || summaryQuery.data.rows.length === 0 ? (
+        <Card>
+          <CardContent className="py-8 text-center text-sm text-muted-foreground">
+            {t("invoices.monthSummaryEmpty")}
+          </CardContent>
+        </Card>
+      ) : (
+        (() => {
+          const data = summaryQuery.data!;
+          return (
+            <>
+              {(data.invoiceStats.length > 0 || data.columnStats.length > 0) && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base">{t("invoices.statsTitle")}</CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
+                      {data.invoiceStats.map((s) => (
+                        <div key={s.id} className="rounded-md border px-3 py-2">
+                          <div className="truncate text-xs text-muted-foreground">{s.name}</div>
+                          <div className="font-bold" dir="ltr">
+                            {s.total.toLocaleString()}
+                          </div>
+                        </div>
+                      ))}
+                      {appliedLists.map((l) => (
+                        <div key={`ded-${l.id}`} className="rounded-md border px-3 py-2">
+                          <div className="truncate text-xs text-muted-foreground">{l.name} (−)</div>
+                          <div className="font-bold text-destructive" dir="ltr">
+                            {(deductionTotals[l.id] ?? 0).toLocaleString()}
+                          </div>
+                        </div>
+                      ))}
+                      {data.columnStats.map((s) => (
+                        <div
+                          key={`${s.columnName}::${s.role}`}
+                          className="rounded-md border px-3 py-2"
+                        >
+                          <div className="truncate text-xs text-muted-foreground">
+                            {s.columnName} ({roleSign(s.role)})
+                          </div>
+                          <div className="font-bold" dir="ltr">
+                            {s.total.toLocaleString()}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
+              {(deductionsQuery.data?.lists ?? []).length > 0 && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <MinusCircle className="h-4 w-4 text-destructive" />
+                      {t("invoices.monthDeductionsTitle")}
+                    </CardTitle>
+                    <CardDescription>{t("invoices.monthDeductionsDesc")}</CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-2">
+                    {deductionsQuery.data!.lists.map((l) => (
+                      <MonthDeductionControl
+                        key={`${l.id}:${l.applied}:${l.percent ?? ""}`}
+                        list={l}
+                        canEdit={canEdit}
+                        onApply={(p) => handleApplyDeduction(l.id, p)}
+                        onRemove={() => handleRemoveDeduction(l.id)}
+                        t={t}
+                      />
+                    ))}
+                  </CardContent>
+                </Card>
+              )}
+
+              <Card>
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+                  <div>
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      {t("invoices.monthSummaryTitle")}
+                      <RiderCount shown={visibleRows.length} total={salaryRows.length} t={t} />
+                    </CardTitle>
+                    <CardDescription>{t("invoices.monthSummaryDesc")}</CardDescription>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                      <Input
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        placeholder={t("invoices.searchPlaceholder")}
+                        className="h-8 w-56 ps-8 text-xs"
+                      />
+                    </div>
+                    <Label className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-normal">
+                      <Checkbox
+                        checked={negativeOnly}
+                        onCheckedChange={(v) => setNegativeOnly(!!v)}
+                      />
+                      {t("invoices.negativeOnly")}
+                      {negativeCount > 0 && (
+                        <Badge variant="destructive" className="h-4 px-1 text-[10px]">
+                          {negativeCount}
+                        </Badge>
+                      )}
+                    </Label>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button size="sm" variant="outline" className="gap-1.5">
+                          <Columns3 className="h-3.5 w-3.5" />
+                          {t("invoices.extraColumnsButton")}
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
+                        {data.availableColumns.map((c) => {
+                          const key = `${c.invoiceId}::${c.columnName}`;
+                          return (
+                            <DropdownMenuCheckboxItem
+                              key={key}
+                              checked={extraColumns.has(key)}
+                              onSelect={(e) => e.preventDefault()}
+                              onCheckedChange={(v) =>
+                                setExtraColumns((prev) => {
+                                  const next = new Set(prev);
+                                  if (v) next.add(key);
+                                  else next.delete(key);
+                                  return next;
+                                })
+                              }
+                            >
+                              {c.invoiceName} — {c.columnName}
+                            </DropdownMenuCheckboxItem>
+                          );
+                        })}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    {canEdit && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="gap-1.5"
+                        onClick={() => setAddColumnOpen(true)}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        {t("invoices.addColumnButton")}
+                      </Button>
+                    )}
+                    <Button size="sm" variant="outline" onClick={handleExport} className="gap-1.5">
+                      <Download className="h-3.5 w-3.5" />
+                      {t("invoices.exportButton")}
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("invoices.summaryReadOnlyNotice")} {t("invoices.negativeCarryNotice")}
+                  </p>
+                  {(selectedRows.size > 0 || excludedRows.size > 0) && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted px-2.5 py-2">
+                      {selectedRows.size > 0 && (
+                        <>
+                          <span className="text-xs text-muted-foreground">
+                            {selectedRows.size} ✓
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            onClick={() => {
+                              setExcludedRows((prev) => new Set([...prev, ...selectedRows]));
+                              setSelectedRows(new Set());
+                            }}
+                          >
+                            {t("invoices.excludeSelectedButton")}
+                          </Button>
+                        </>
+                      )}
+                      {excludedRows.size > 0 && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 text-xs"
+                          onClick={() => setExcludedRows(new Set())}
+                        >
+                          {t("invoices.restoreExcludedButton")} ({excludedRows.size})
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {visibleRows.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">{t("invoices.noRowsYet")}</p>
+                  ) : (
+                    <div className="max-h-[65vh] overflow-auto rounded-md border">
+                      <Table wrapperClassName="overflow-visible">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className={STICKY_CORNER_CHECK}>
+                              <Checkbox
+                                checked={
+                                  visibleRows.length > 0 &&
+                                  visibleRows.every((r) => selectedRows.has(r.key))
+                                }
+                                onCheckedChange={(v) =>
+                                  setSelectedRows(
+                                    v ? new Set(visibleRows.map((r) => r.key)) : new Set(),
+                                  )
+                                }
+                              />
+                            </TableHead>
+                            <TableHead className={STICKY_CORNER_NAME}>
+                              <SortButton sortKey="name" sort={sort} onSort={onSort}>
+                                {t("admin.riderNameLabel")}
+                              </SortButton>
+                            </TableHead>
+                            {data.invoices.map((inv) => (
+                              <TableHead key={inv.id} className={STICKY_HEAD}>
+                                <SortButton sortKey={`inv:${inv.id}`} sort={sort} onSort={onSort}>
+                                  {inv.name}
+                                </SortButton>
+                              </TableHead>
+                            ))}
+                            {extraColumnList.map((ec) => (
+                              <TableHead key={ec.key} className={STICKY_HEAD}>
+                                <SortButton sortKey={`ex:${ec.key}`} sort={sort} onSort={onSort}>
+                                  {ec.invoiceName} — {ec.columnName}
+                                </SortButton>
+                              </TableHead>
+                            ))}
+                            {data.summaryColumns.map((sc) => (
+                              <TableHead key={sc.id} className={STICKY_HEAD}>
+                                <div className="flex items-center gap-1">
+                                  <SortButton sortKey={`sc:${sc.id}`} sort={sort} onSort={onSort}>
+                                    {sc.columnName}
+                                    <span
+                                      className={
+                                        sc.role === "deduction"
+                                          ? "text-destructive"
+                                          : "text-emerald-600"
+                                      }
+                                    >
+                                      ({roleSign(sc.role)})
+                                    </span>
+                                  </SortButton>
+                                  {canEdit && (
+                                    <DropdownMenu>
+                                      <DropdownMenuTrigger asChild>
+                                        <Button size="icon" variant="ghost" className="h-6 w-6">
+                                          <MoreVertical className="h-3.5 w-3.5" />
+                                        </Button>
+                                      </DropdownMenuTrigger>
+                                      <DropdownMenuContent align="end">
+                                        <DropdownMenuItem onClick={() => setFillColumn(sc)}>
+                                          <Pencil className="h-3.5 w-3.5" />
+                                          {t("invoices.fillColumnButton")}
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem
+                                          onClick={() => handleSummaryRoleToggle(sc)}
+                                        >
+                                          {sc.role === "addition"
+                                            ? t("invoices.switchToDeduction")
+                                            : t("invoices.switchToAddition")}
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem
+                                          onClick={() => setDeletingColumn(sc)}
+                                          className="text-destructive focus:text-destructive"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                          {t("admin.delete")}
+                                        </DropdownMenuItem>
+                                      </DropdownMenuContent>
+                                    </DropdownMenu>
+                                  )}
+                                </div>
+                                {sc.note && (
+                                  <div className="text-[10px] font-normal text-muted-foreground">
+                                    {sc.note}
+                                  </div>
+                                )}
+                              </TableHead>
+                            ))}
+                            {appliedLists.map((dl) => (
+                              <TableHead key={dl.id} className={STICKY_HEAD}>
+                                <SortButton sortKey={`ded:${dl.id}`} sort={sort} onSort={onSort}>
+                                  {dl.name}
+                                  <span className="text-destructive">(−)</span>
+                                  {dl.percent !== null && (
+                                    <span className="font-normal text-muted-foreground">
+                                      {dl.percent}%
+                                    </span>
+                                  )}
+                                </SortButton>
+                              </TableHead>
+                            ))}
+                            <TableHead className={STICKY_HEAD}>
+                              <SortButton sortKey="net" sort={sort} onSort={onSort}>
+                                {t("invoices.netSalaryLabel")}
+                              </SortButton>
+                            </TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {visibleRows.map((r) => (
+                            <TableRow
+                              key={r.key}
+                              data-state={selectedRows.has(r.key) ? "selected" : undefined}
+                              className={r.net < 0 ? NEGATIVE_BG : undefined}
+                            >
+                              <TableCell
+                                className={
+                                  r.net < 0
+                                    ? STICKY_CHECK_COL.replace("bg-background", NEGATIVE_BG)
+                                    : STICKY_CHECK_COL
+                                }
+                              >
+                                <Checkbox
+                                  checked={selectedRows.has(r.key)}
+                                  onCheckedChange={(v) =>
+                                    setSelectedRows((prev) => {
+                                      const next = new Set(prev);
+                                      if (v) next.add(r.key);
+                                      else next.delete(r.key);
+                                      return next;
+                                    })
+                                  }
+                                />
+                              </TableCell>
+                              <TableCell
+                                className={`${
+                                  r.net < 0
+                                    ? STICKY_NAME_COL.replace("bg-background", NEGATIVE_BG)
+                                    : STICKY_NAME_COL
+                                } text-xs font-medium whitespace-nowrap`}
+                              >
+                                {r.riderName ?? (
+                                  <Badge variant="outline" className="whitespace-nowrap">
+                                    {t("invoices.unmatchedLabel")}: {r.matchedKey}
+                                  </Badge>
+                                )}
+                                <IdentitySubtext
+                                  iqamaNumber={r.iqamaNumber}
+                                  idNumber={r.idNumber}
+                                  area={r.area}
+                                  t={t}
+                                />
+                              </TableCell>
+                              {data.invoices.map((inv) => (
+                                <TableCell
+                                  key={inv.id}
+                                  dir="ltr"
+                                  className="text-xs whitespace-nowrap"
+                                >
+                                  {(r.totalsByInvoice[inv.id] ?? 0).toLocaleString()}
+                                </TableCell>
+                              ))}
+                              {extraColumnList.map((ec) => (
+                                <TableCell key={ec.key} className="text-xs whitespace-nowrap">
+                                  {String(r.dataByInvoice[ec.invoiceId]?.[ec.columnName] ?? "")}
+                                </TableCell>
+                              ))}
+                              {data.summaryColumns.map((sc) => (
+                                <TableCell key={sc.id} className="p-1">
+                                  <SummaryValueCell
+                                    // Re-seeded whenever the saved value
+                                    // changes (a bulk fill, or another edit).
+                                    key={`${r.key}:${sc.id}:${r.summaryValues[sc.id] ?? ""}`}
+                                    initial={r.summaryValues[sc.id]}
+                                    canEdit={canEdit}
+                                    onSave={(value) => handleSummaryCellSave(sc.id, r.key, value)}
+                                  />
+                                </TableCell>
+                              ))}
+                              {appliedLists.map((dl) => {
+                                const cell = r.deductions[dl.id];
+                                return (
+                                  <TableCell key={dl.id} className="p-1">
+                                    {cell ? (
+                                      <>
+                                        <NumberEditCell
+                                          key={`${cell.rowId}:${cell.amount ?? ""}:${cell.isManual}`}
+                                          initial={cell.amount}
+                                          canEdit={canEdit}
+                                          onSave={(value) => handleDeductionSave(cell.rowId, value)}
+                                        />
+                                        <div className="text-[10px] whitespace-nowrap text-muted-foreground">
+                                          {t("invoices.deductionRemainingShort")}{" "}
+                                          <span dir="ltr">
+                                            {(
+                                              cell.remainingBefore - (cell.amount ?? 0)
+                                            ).toLocaleString()}
+                                          </span>
+                                          {cell.isManual && ` · ${t("invoices.manualBadge")}`}
+                                        </div>
+                                      </>
+                                    ) : (
+                                      <span className="px-2 text-xs text-muted-foreground">—</span>
+                                    )}
+                                  </TableCell>
+                                );
+                              })}
+                              <TableCell
+                                className={`text-xs font-bold whitespace-nowrap ${r.net < 0 ? "text-destructive" : ""}`}
+                                dir="ltr"
+                              >
+                                {r.net.toLocaleString()}
+                                {r.net < 0 &&
+                                  deductionsQuery.data?.carryovers[r.key] !== undefined && (
+                                    <div className="text-[10px] font-normal text-amber-700 dark:text-amber-500">
+                                      {t("invoices.recordedAsDebt")}
+                                    </div>
+                                  )}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </>
+          );
+        })()
+      )}
+
+      <AddColumnDialog
+        open={addColumnOpen}
+        onOpenChange={setAddColumnOpen}
+        onSubmit={handleAddSummaryColumn}
+        selectedCount={selectedRows.size}
+        allowIgnore={false}
+        t={t}
+      />
+
+      <FillColumnDialog
+        columnName={fillColumn?.columnName ?? null}
+        onOpenChange={(v) => !v && setFillColumn(null)}
+        onSubmit={handleFillSummaryColumn}
+        selectedCount={selectedRows.size}
+        t={t}
+      />
+
+      <AlertDialog open={!!deletingColumn} onOpenChange={(v) => !v && setDeletingColumn(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("invoices.deleteColumnConfirmTitle")}: {deletingColumn?.columnName}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t("invoices.deleteColumnConfirmDesc")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("admin.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={handleDeleteSummaryColumn}
+            >
+              {t("admin.delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

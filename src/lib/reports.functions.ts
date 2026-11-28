@@ -16,7 +16,7 @@ const RowSchema = z.record(z.string(), z.unknown());
 // A plain number: an integer or decimal, optionally with thousands commas.
 // A percentage ("95.00%") or anything with letters is deliberately NOT
 // treated as summable — adding two percentages/rates is meaningless.
-function numericCell(v: unknown): number | null {
+export function numericCell(v: unknown): number | null {
   if (typeof v === "number") return Number.isFinite(v) ? v : null;
   if (typeof v !== "string") return null;
   const s = v.trim();
@@ -27,7 +27,7 @@ function numericCell(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function formatSum(sum: number): string {
+export function formatSum(sum: number): string {
   return Number.isInteger(sum) ? String(sum) : String(Number(sum.toFixed(4)));
 }
 
@@ -35,7 +35,7 @@ function formatSum(sum: number): string {
 // month (the "merge another sheet" flow — a distances sheet + a ratings
 // sheet, etc.). Any non-blank incoming cell wins; blank incoming cells keep
 // the stored value, so re-uploading a partial sheet never wipes data.
-function overlayReportRows(
+export function overlayReportRows(
   stored: Record<string, unknown>,
   incoming: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -46,7 +46,7 @@ function overlayReportRows(
   return out;
 }
 
-function unionColumns(a: unknown, b: string[]): string[] {
+export function unionColumns(a: unknown, b: string[]): string[] {
   const base = Array.isArray(a) ? (a as unknown[]).map(String) : [];
   const seen = new Set(base);
   const merged = [...base];
@@ -62,7 +62,7 @@ function unionColumns(a: unknown, b: string[]): string[] {
 // Merge a rider's repeated rows within one report: numeric columns are
 // added, blank cells are filled from whichever row has a value, everything
 // else keeps the first row's value.
-function mergeReportRows(
+export function mergeReportRows(
   a: Record<string, unknown>,
   b: Record<string, unknown>,
   headers: string[],
@@ -628,6 +628,105 @@ export const uploadReport = createServerFn({ method: "POST" })
     }
   });
 
+// Lets an admin (or reports_access='full' staff) correct one rider's
+// already-uploaded values for one report, without re-uploading the whole
+// sheet. Only the VALUES of columns that already exist on this row can
+// change here — inventing a brand-new column stays uploadReport's job
+// (which also has to track column_sources for it); merging onto the
+// existing `data` server-side (rather than trusting the client to resend
+// every untouched field) means a partial payload can never wipe a column
+// it simply didn't include.
+const UpdateRiderReportDataInput = z.object({
+  reportId: z.string().uuid(),
+  riderId: z.string().uuid(),
+  data: z.record(z.string(), z.string()),
+});
+
+export const updateRiderReportData = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) => UpdateRiderReportDataInput.parse(d))
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const companyId = await resolveReportsCompany(supabase, userId);
+
+    const { data: existing } = await supabase
+      .from("rider_reports")
+      .select("id, data, columns, column_sources")
+      .eq("report_id", data.reportId)
+      .eq("rider_id", data.riderId)
+      .eq("company_id", companyId)
+      .maybeSingle();
+    if (!existing) throw new Error("التقرير غير موجود أو لا يتبع شركتك");
+
+    const existingData = (existing.data ?? {}) as Record<string, unknown>;
+    // Same fallback the edit form itself uses to decide which fields to show
+    // (a row with no `columns` array yet still has real keys in `data`) — a
+    // legacy row shaped that way must still be editable, not rejected as
+    // "every field is a new column" just because `columns` happens to be empty.
+    const existingCols = new Set(
+      Array.isArray(existing.columns) && existing.columns.length > 0
+        ? (existing.columns as unknown[]).map(String)
+        : Object.keys(existingData),
+    );
+    if (Object.keys(data.data).some((k) => !existingCols.has(k))) {
+      throw new Error("لا يمكن إضافة عمود جديد من هنا");
+    }
+
+    // The edit form can only ever produce strings (it's a set of plain text
+    // inputs), but it resends every column, not just the one actually
+    // touched — without this, an untouched numeric column (e.g. an order
+    // count stored as a JSON number) would silently turn into a JSON string
+    // on every save, which Excel then exports as text instead of a number.
+    // Re-parsing anything that still looks like a plain number restores it
+    // to a number exactly when nothing about it actually changed — but only
+    // when doing so round-trips back to the exact same text; a phone number
+    // or zero-padded code (e.g. "0501234567") matches numericCell's regex
+    // too, and re-parsing THAT would silently drop its leading zero, so it's
+    // left as a string unless String(n) reproduces it exactly.
+    const coerced: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(data.data)) {
+      const n = numericCell(v);
+      coerced[k] = n !== null && String(n) === v ? n : v;
+    }
+    const merged = { ...existingData, ...coerced };
+
+    // column_sources (which sheet originally supplied each column) is left
+    // untouched for a column that already had one — handleDownloadSheet
+    // filters a rider's row down to exactly the columns still attributed to
+    // a given sheet, so a corrected value has to keep its original
+    // attribution to show up there with its new value. A column that was
+    // blank at upload (sourcesFor only ever attributes a non-blank cell)
+    // never got one in the first place; now that the admin has filled it
+    // in, it's attributed to this report's most recently uploaded sheet so
+    // it isn't invisible to every sheet's download forever.
+    const existingSources = (existing.column_sources ?? {}) as Record<string, string>;
+    const unattributed = Object.keys(data.data).filter((k) => !existingSources[k]);
+    let sourcesUpdate: Record<string, string> | null = null;
+    if (unattributed.length > 0) {
+      const { data: latestSheet } = await supabase
+        .from("report_sheets")
+        .select("id")
+        .eq("report_id", data.reportId)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (latestSheet) {
+        sourcesUpdate = { ...existingSources };
+        for (const k of unattributed) sourcesUpdate[k] = latestSheet.id;
+      }
+    }
+
+    const { error } = await supabase
+      .from("rider_reports")
+      .update({
+        data: merged as Json,
+        ...(sourcesUpdate ? { column_sources: sourcesUpdate as Json } : {}),
+      })
+      .eq("id", existing.id);
+    if (error) throw new Error(error.message);
+    return { ok: true };
+  });
+
 export const deleteReport = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
@@ -895,6 +994,14 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
     let ridersDeleteAccess = true;
     let ridersBlockAccess = true;
     let reportsAccess: Tier = "full";
+    // Its own standalone permission, never intersected with reportsAccess —
+    // confirmed explicitly when this feature was built: payroll data is
+    // sensitive enough to warrant a separate grant from report viewing.
+    let invoicesAccess: Tier = "full";
+    // The other pages under الحسابات, each granted separately.
+    let deductionsAccess: Tier = "full";
+    let salariesAccess: Tier = "full";
+    let deductionsReportAccess = true;
     let documentsAccess: DocTier = "full";
     let lettersAccess: Tier = "full";
     let allowedAreas: string[] | null = null;
@@ -937,6 +1044,10 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
           { data: ridersDelete },
           { data: ridersBlock },
           { data: reports },
+          { data: invoices },
+          { data: deductions },
+          { data: salaries },
+          { data: deductionsReport },
           { data: documents },
           { data: letters },
           { data: notifications },
@@ -955,6 +1066,10 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
           supabase.rpc("get_member_riders_delete_access", { _user_id: userId }),
           supabase.rpc("get_member_riders_block_access", { _user_id: userId }),
           supabase.rpc("get_member_reports_access", { _user_id: userId }),
+          supabase.rpc("get_member_invoices_access", { _user_id: userId }),
+          supabase.rpc("get_member_deductions_access", { _user_id: userId }),
+          supabase.rpc("get_member_salaries_access", { _user_id: userId }),
+          supabase.rpc("get_member_deductions_report_access", { _user_id: userId }),
           supabase.rpc("get_member_documents_access", { _user_id: userId }),
           supabase.rpc("get_member_letters_access", { _user_id: userId }),
           supabase.rpc("get_member_notifications_access", { _user_id: userId }),
@@ -973,6 +1088,10 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
         ridersDeleteAccess = !!ridersDelete;
         ridersBlockAccess = !!ridersBlock;
         reportsAccess = (reports as Tier | null) ?? "none";
+        invoicesAccess = (invoices as Tier | null) ?? "none";
+        deductionsAccess = (deductions as Tier | null) ?? "none";
+        salariesAccess = (salaries as Tier | null) ?? "none";
+        deductionsReportAccess = !!deductionsReport;
         documentsAccess = (documents as DocTier | null) ?? "none";
         lettersAccess = (letters as Tier | null) ?? "none";
         notificationsAccess = !!notifications;
@@ -998,7 +1117,7 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
       const { data } = await supabase
         .from("companies")
         .select(
-          "name, logo_url, is_suspended, roster_file_name, roster_uploaded_at, plan_overview_access, plan_overview_daily_access, plan_riders_access, plan_reports_access, plan_reports_daily_access, plan_documents_access, plan_letters_access, plan_notifications_access, plan_users_access, plan_company_profile_access, plan_operating_cards_access, plan_expiry_alerts_access, expiry_notify_days, dashboard_filters",
+          "name, logo_url, is_suspended, roster_file_name, roster_uploaded_at, plan_overview_access, plan_overview_daily_access, plan_riders_access, plan_reports_access, plan_reports_daily_access, plan_invoices_access, plan_deductions_access, plan_salaries_access, plan_deductions_report_access, plan_documents_access, plan_letters_access, plan_notifications_access, plan_users_access, plan_company_profile_access, plan_operating_cards_access, plan_expiry_alerts_access, expiry_notify_days, dashboard_filters",
         )
         .eq("id", companyId)
         .maybeSingle();
@@ -1021,6 +1140,11 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
       const planRiders = (data?.plan_riders_access as Tier | undefined) ?? "none";
       const planReports = (data?.plan_reports_access as Tier | undefined) ?? "none";
       const planReportsDaily = (data?.plan_reports_daily_access as boolean | undefined) ?? true;
+      const planInvoices = (data?.plan_invoices_access as Tier | undefined) ?? "none";
+      const planDeductions = (data?.plan_deductions_access as Tier | undefined) ?? "none";
+      const planSalaries = (data?.plan_salaries_access as Tier | undefined) ?? "none";
+      const planDeductionsReport =
+        (data?.plan_deductions_report_access as boolean | undefined) ?? false;
       const planDocuments = (data?.plan_documents_access as DocTier | undefined) ?? "none";
       const planLetters = (data?.plan_letters_access as Tier | undefined) ?? "none";
       const planNotifications = (data?.plan_notifications_access as boolean | undefined) ?? true;
@@ -1034,6 +1158,10 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
         ridersAccess = minTier(ridersAccess, planRiders);
         reportsAccess = minTier(reportsAccess, planReports);
         reportsDailyAccess = reportsDailyAccess && planReportsDaily;
+        invoicesAccess = minTier(invoicesAccess, planInvoices);
+        deductionsAccess = minTier(deductionsAccess, planDeductions);
+        salariesAccess = minTier(salariesAccess, planSalaries);
+        deductionsReportAccess = deductionsReportAccess && planDeductionsReport;
         documentsAccess = minTier(documentsAccess, planDocuments);
         lettersAccess = minTier(lettersAccess, planLetters);
         notificationsAccess = notificationsAccess && planNotifications;
@@ -1049,6 +1177,10 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
         ridersAccess = planRiders;
         reportsAccess = planReports;
         reportsDailyAccess = planReportsDaily;
+        invoicesAccess = planInvoices;
+        deductionsAccess = planDeductions;
+        salariesAccess = planSalaries;
+        deductionsReportAccess = planDeductionsReport;
         documentsAccess = planDocuments;
         lettersAccess = planLetters;
         notificationsAccess = planNotifications;
@@ -1085,6 +1217,10 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
       canBlockRiders,
       reportsAccess,
       reportsDailyAccess,
+      invoicesAccess,
+      deductionsAccess,
+      salariesAccess,
+      deductionsReportAccess,
       documentsAccess,
       lettersAccess,
       notificationsAccess,

@@ -49,7 +49,7 @@ export const listCompanies = createServerFn({ method: "GET" })
     const { data, error } = await context.supabase
       .from("companies")
       .select(
-        "id, name, logo_url, is_suspended, created_at, plan_overview_access, plan_overview_daily_access, plan_riders_access, plan_reports_access, plan_reports_daily_access, plan_documents_access, plan_letters_access, plan_notifications_access, plan_users_access, plan_company_profile_access, plan_operating_cards_access, plan_expiry_alerts_access",
+        "id, name, logo_url, is_suspended, created_at, plan_overview_access, plan_overview_daily_access, plan_riders_access, plan_reports_access, plan_reports_daily_access, plan_invoices_access, plan_deductions_access, plan_salaries_access, plan_deductions_report_access, plan_documents_access, plan_letters_access, plan_notifications_access, plan_users_access, plan_company_profile_access, plan_operating_cards_access, plan_expiry_alerts_access",
       )
       .order("created_at", { ascending: false });
     if (error) throw new Error(error.message);
@@ -320,6 +320,10 @@ export const updateCompanyPlan = createServerFn({ method: "POST" })
         ridersAccess: TieredAccessSchema,
         reportsAccess: TieredAccessSchema,
         reportsDailyAccess: z.boolean(),
+        invoicesAccess: TieredAccessSchema,
+        deductionsAccess: TieredAccessSchema,
+        salariesAccess: TieredAccessSchema,
+        deductionsReportAccess: z.boolean(),
         documentsAccess: DocumentsAccessSchema,
         lettersAccess: TieredAccessSchema,
         notificationsAccess: z.boolean(),
@@ -340,6 +344,10 @@ export const updateCompanyPlan = createServerFn({ method: "POST" })
         plan_riders_access: data.ridersAccess,
         plan_reports_access: data.reportsAccess,
         plan_reports_daily_access: data.reportsDailyAccess,
+        plan_invoices_access: data.invoicesAccess,
+        plan_deductions_access: data.deductionsAccess,
+        plan_salaries_access: data.salariesAccess,
+        plan_deductions_report_access: data.deductionsReportAccess,
         plan_documents_access: data.documentsAccess,
         plan_letters_access: data.lettersAccess,
         plan_notifications_access: data.notificationsAccess,

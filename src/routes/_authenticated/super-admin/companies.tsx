@@ -94,6 +94,13 @@ interface CompanyPlan {
   // Only meaningful when reportsAccess isn't 'none' — shows/hides just the
   // DAILY reports page; the monthly one stays available either way.
   reportsDailyAccess: boolean;
+  // Its own standalone permission, never tied to reportsAccess — payroll
+  // data is sensitive enough to grant separately from report viewing.
+  invoicesAccess: TieredAccess;
+  // The other pages under الحسابات, each turned on separately.
+  deductionsAccess: TieredAccess;
+  salariesAccess: TieredAccess;
+  deductionsReportAccess: boolean;
   documentsAccess: DocumentsAccess;
   lettersAccess: TieredAccess;
   notificationsAccess: boolean;
@@ -113,6 +120,10 @@ const ALL_ACCESS_PLAN: CompanyPlan = {
   ridersAccess: "full",
   reportsAccess: "full",
   reportsDailyAccess: true,
+  invoicesAccess: "full",
+  deductionsAccess: "full",
+  salariesAccess: "full",
+  deductionsReportAccess: true,
   documentsAccess: "full",
   lettersAccess: "full",
   notificationsAccess: true,
@@ -233,6 +244,30 @@ function CompanyPlanDialog({
               </label>
             )}
           </div>
+          {/* For a company the whole "الحسابات" section is one switch —
+              on opens all four pages fully, off closes them. The split
+              into Invoices / Deductions / Salaries / Report is only for
+              the company's own staff (users page). */}
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <Checkbox
+              checked={
+                plan.invoicesAccess !== "none" ||
+                plan.deductionsAccess !== "none" ||
+                plan.salariesAccess !== "none" ||
+                plan.deductionsReportAccess
+              }
+              onCheckedChange={(v) =>
+                setPlan((p) => ({
+                  ...p,
+                  invoicesAccess: v ? "full" : "none",
+                  deductionsAccess: v ? "full" : "none",
+                  salariesAccess: v ? "full" : "none",
+                  deductionsReportAccess: !!v,
+                }))
+              }
+            />
+            {t("admin.navInvoices")}
+          </label>
           <div className="space-y-1.5">
             <Label className="text-xs">{t("users.documentsAccessLabel")}</Label>
             <DocumentsAccessPicker
@@ -499,6 +534,14 @@ function CompaniesPage() {
                             {t("admin.navReports")}
                           </Badge>
                         )}
+                        {(c.plan_invoices_access !== "none" ||
+                          c.plan_deductions_access !== "none" ||
+                          c.plan_salaries_access !== "none" ||
+                          c.plan_deductions_report_access) && (
+                          <Badge variant="outline" className="text-[10px]">
+                            {t("admin.navInvoices")}
+                          </Badge>
+                        )}
                         {c.plan_documents_access !== "none" && (
                           <Badge variant="outline" className="text-[10px]">
                             {t("admin.navDocuments")}
@@ -512,6 +555,10 @@ function CompaniesPage() {
                         {!c.plan_overview_access &&
                           c.plan_riders_access === "none" &&
                           c.plan_reports_access === "none" &&
+                          c.plan_invoices_access === "none" &&
+                          c.plan_deductions_access === "none" &&
+                          c.plan_salaries_access === "none" &&
+                          !c.plan_deductions_report_access &&
                           c.plan_documents_access === "none" &&
                           c.plan_letters_access === "none" && (
                             <span className="text-xs text-muted-foreground">
@@ -639,6 +686,10 @@ function CompaniesPage() {
                   ridersAccess: c.plan_riders_access as TieredAccess,
                   reportsAccess: c.plan_reports_access as TieredAccess,
                   reportsDailyAccess: c.plan_reports_daily_access,
+                  invoicesAccess: c.plan_invoices_access as TieredAccess,
+                  deductionsAccess: c.plan_deductions_access as TieredAccess,
+                  salariesAccess: c.plan_salaries_access as TieredAccess,
+                  deductionsReportAccess: c.plan_deductions_report_access,
                   documentsAccess: c.plan_documents_access as DocumentsAccess,
                   lettersAccess: c.plan_letters_access as TieredAccess,
                   notificationsAccess: c.plan_notifications_access,

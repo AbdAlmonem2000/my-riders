@@ -717,10 +717,10 @@ function PaymentsPage() {
           ) : (
             <div className="overflow-hidden rounded-xl border">
               <div className="max-h-[36rem] overflow-auto">
-                <Table>
+                <Table wrapperClassName="overflow-visible">
                   <TableHeader className="sticky top-0 z-20 bg-muted [&_th]:h-9 [&_th]:text-xs">
                     <TableRow className="hover:bg-transparent">
-                      <TableHead className="sticky start-0 z-20 min-w-[280px] bg-muted">
+                      <TableHead className="min-w-[160px] bg-muted md:sticky md:start-0 md:z-20 md:min-w-[280px]">
                         {t("superAdmin.paymentsCompanyColumn")}
                       </TableHead>
                       {MONTHS.map((m) => (
@@ -733,7 +733,7 @@ function PaymentsPage() {
                   <TableBody>
                     {companies.map((c) => (
                       <TableRow key={c.id}>
-                        <TableCell className="sticky start-0 z-10 max-w-[300px] bg-background shadow-[-4px_0_6px_-4px_rgb(0_0_0/0.15)]">
+                        <TableCell className="max-w-[220px] bg-background md:sticky md:start-0 md:z-10 md:max-w-[300px] md:shadow-[-4px_0_6px_-4px_rgb(0_0_0/0.15)]">
                           <div className="flex items-center gap-2">
                             {c.logo_url ? (
                               <img

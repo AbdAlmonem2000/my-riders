@@ -1,4 +1,6 @@
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 import type { TranslationKey } from "@/lib/i18n";
 
 // Shared between the staff (per-user) and company (per-plan) permission
@@ -80,4 +82,87 @@ export function DocumentsAccessPicker({
       ))}
     </div>
   );
+}
+
+// The four pages under "الحسابات", each its own permission — same block for
+// a staff member (users page) and a company's plan (super admin).
+export interface AccountsAccess {
+  invoicesAccess: TieredAccess;
+  deductionsAccess: TieredAccess;
+  salariesAccess: TieredAccess;
+  deductionsReportAccess: boolean;
+}
+
+export function AccountsAccessFields({
+  value,
+  onChange,
+  t,
+}: {
+  value: AccountsAccess;
+  onChange: (next: AccountsAccess) => void;
+  t: (key: TranslationKey) => string;
+}) {
+  const rows: {
+    key: "invoicesAccess" | "deductionsAccess" | "salariesAccess";
+    label: TranslationKey;
+    full: TranslationKey;
+  }[] = [
+    {
+      key: "invoicesAccess",
+      label: "admin.navAccountsInvoices",
+      full: "users.invoicesAccessFullLabel",
+    },
+    {
+      key: "deductionsAccess",
+      label: "admin.navAccountsDeductions",
+      full: "users.deductionsAccessFullLabel",
+    },
+    {
+      key: "salariesAccess",
+      label: "admin.navAccountsSalaries",
+      full: "users.salariesAccessFullLabel",
+    },
+  ];
+  return (
+    <div className="space-y-2 rounded-md border p-2.5">
+      <div className="text-xs font-semibold">{t("admin.navInvoices")}</div>
+      {rows.map((r) => (
+        <div key={r.key} className="space-y-1 ps-2">
+          <Label className="text-xs text-muted-foreground">{t(r.label)}</Label>
+          <TierPicker
+            value={value[r.key]}
+            fullLabelKey={r.full}
+            onChange={(v) => onChange({ ...value, [r.key]: v })}
+            t={t}
+          />
+        </div>
+      ))}
+      <label className="flex cursor-pointer items-center gap-2 ps-2 text-sm">
+        <Checkbox
+          checked={value.deductionsReportAccess}
+          onCheckedChange={(v) => onChange({ ...value, deductionsReportAccess: !!v })}
+        />
+        {t("admin.navAccountsReport")}
+      </label>
+    </div>
+  );
+}
+
+// "الحسابات: الفواتير (عرض) · الرواتب (إدارة) · تقرير الخصومات" — or null
+// when none of the four is granted.
+export function accountsAccessSummary(
+  v: AccountsAccess,
+  t: (key: TranslationKey) => string,
+): string | null {
+  const parts: string[] = [];
+  const tier = (x: TieredAccess) =>
+    x === "full" ? t("users.accessManageShort") : t("users.accessViewLabel");
+  if (v.invoicesAccess !== "none")
+    parts.push(`${t("admin.navAccountsInvoices")} (${tier(v.invoicesAccess)})`);
+  if (v.deductionsAccess !== "none")
+    parts.push(`${t("admin.navAccountsDeductions")} (${tier(v.deductionsAccess)})`);
+  if (v.salariesAccess !== "none")
+    parts.push(`${t("admin.navAccountsSalaries")} (${tier(v.salariesAccess)})`);
+  if (v.deductionsReportAccess) parts.push(t("admin.navAccountsReport"));
+  return parts.length ? parts.join(" · ") : null;
 }

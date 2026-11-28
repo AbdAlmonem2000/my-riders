@@ -560,7 +560,7 @@ function DashboardPage() {
                 ) : (
                   <div className="overflow-hidden rounded-xl border">
                     <div className="max-h-80 overflow-auto">
-                      <Table>
+                      <Table wrapperClassName="overflow-visible">
                         <TableHeader className="sticky top-0 z-10 bg-muted [&_th]:h-9 [&_th]:text-xs">
                           <TableRow className="hover:bg-transparent">
                             <TableHead>{t("superAdmin.paymentsCompanyColumn")}</TableHead>

@@ -1,34 +1,5 @@
 import * as XLSX from "xlsx";
-
-// Kept separate from ID_ALIASES (rather than one merged list) so a sheet
-// that has *both* an Iqama column and a distinct ID column — same rider,
-// two different lookup numbers — gets both detected instead of one column
-// winning and the other's values becoming unsearchable.
-const IQAMA_ALIASES = [
-  "رقم الاقامة",
-  "رقم الإقامة",
-  "الاقامة",
-  "الإقامة",
-  "اقامة",
-  "إقامة",
-  "iqama",
-  "iqama number",
-  "iqama no",
-  "iqama no.",
-  "residence id",
-  "residence number",
-];
-
-const ID_ALIASES = [
-  "رقم الهوية",
-  "الهوية",
-  "هوية",
-  "national id",
-  "id",
-  "id number",
-  "employee id",
-  "emp id",
-];
+import { IQAMA_ALIASES, ID_ALIASES, NAME_ALIASES } from "@/lib/column-aliases";
 
 // The rider's photo is provided as a plain link in the directory sheet
 // (Google Drive, a CDN, etc.) — stored and shown as-is.
@@ -48,19 +19,6 @@ const PHOTO_ALIASES = [
   "image url",
   "picture",
   "avatar",
-];
-
-const NAME_ALIASES = [
-  "اسم المندوب",
-  "اسم الموظف",
-  "الاسم",
-  "اسم",
-  "name",
-  "full name",
-  "rider name",
-  "employee name",
-  "driver name",
-  "courier name",
 ];
 
 const AREA_ALIASES = [

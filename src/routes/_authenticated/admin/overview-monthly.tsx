@@ -18,7 +18,10 @@ import {
   CheckCircle2,
   ChevronDown,
   FileSpreadsheet,
+  Loader2,
+  Pencil,
   Printer,
+  Save,
   Search,
   TrendingDown,
   TrendingUp,
@@ -66,7 +69,11 @@ import { monthLabel, reportDateLabel } from "@/lib/month-label";
 import { AreaFilterPicker } from "@/components/area-filter-picker";
 import { HIGHLIGHT_KEYS, isNumericLike, metricNumber, pickMetric } from "@/lib/rider-metrics";
 import { usePrintNode } from "@/lib/print-node";
-import { checkIsAdmin, EMPTY_DASHBOARD_FILTERS_PERIOD } from "@/lib/reports.functions";
+import {
+  checkIsAdmin,
+  EMPTY_DASHBOARD_FILTERS_PERIOD,
+  updateRiderReportData,
+} from "@/lib/reports.functions";
 import { updateDashboardFilters } from "@/lib/dashboard-filters.functions";
 import { errText } from "@/lib/error-text";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
@@ -754,7 +761,7 @@ function RidersPerformanceTable({
         />
       </div>
       <div className="max-h-96 overflow-auto rounded-lg border">
-        <Table>
+        <Table wrapperClassName="overflow-visible">
           <TableHeader className="sticky top-0 bg-muted">
             <TableRow className="hover:bg-transparent">
               <TableHead>{t("admin.riderNameLabel")}</TableHead>
@@ -1006,17 +1013,80 @@ function RiderMonthDetailsExport({
   );
 }
 
+// The editable counterpart to RiderMonthDetailsContent's read-only grid —
+// one text input per column that already exists on this row, prefilled
+// with its current value. Saving sends the whole set back (merged
+// server-side onto the stored row regardless), so a column this rider
+// simply had blank stays blank rather than becoming the literal word
+// "undefined".
+function RiderMonthDetailsEditForm({
+  entry,
+  saving,
+  onCancel,
+  onSave,
+}: {
+  entry: RiderHistoryEntry;
+  saving: boolean;
+  onCancel: () => void;
+  onSave: (values: Record<string, string>) => void;
+}) {
+  const cols = entry.columns.length > 0 ? entry.columns : Object.keys(entry.data);
+  const [values, setValues] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    for (const col of cols) {
+      const v = entry.data[col];
+      init[col] = v === undefined || v === null ? "" : String(v);
+    }
+    return init;
+  });
+
+  return (
+    <div className="space-y-4 bg-background p-1">
+      <div className="grid gap-3 sm:grid-cols-2">
+        {cols.map((col) => (
+          <div key={col} className="space-y-1">
+            <Label className="text-xs text-muted-foreground">{col}</Label>
+            <Input
+              value={values[col] ?? ""}
+              onChange={(e) => setValues((v) => ({ ...v, [col]: e.target.value }))}
+              disabled={saving}
+            />
+          </div>
+        ))}
+      </div>
+      <div className="flex justify-end gap-2 border-t pt-3">
+        <Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={saving}>
+          <X className="ms-1.5 h-3.5 w-3.5" />
+        </Button>
+        <Button type="button" size="sm" onClick={() => onSave(values)} disabled={saving}>
+          {saving ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Save className="h-3.5 w-3.5" />
+          )}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function RiderMonthDetailsDialog({
   title,
   riderName,
+  riderId,
   entry,
   company,
+  canEdit,
+  onSaved,
   t,
 }: {
   title: string;
   riderName: string | null;
+  riderId: string;
   entry: RiderHistoryEntry;
   company: CompanyLetterhead | null;
+  canEdit: boolean;
+  onSaved: () => void;
   t: (key: TranslationKey) => string;
 }) {
   const exportNode = (
@@ -1029,9 +1099,26 @@ function RiderMonthDetailsDialog({
     />
   );
   const { portal, print } = usePrintNode(exportNode);
+  const updateFn = useServerFn(updateRiderReportData);
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async (values: Record<string, string>) => {
+    setSaving(true);
+    try {
+      await updateFn({ data: { reportId: entry.reportId, riderId, data: values } });
+      toast.success(t("admin.dashboardReportUpdated"));
+      setEditing(false);
+      onSaved();
+    } catch (err) {
+      toast.error(errText(err, t("admin.dashboardReportUpdateFailed")));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
-    <Dialog>
+    <Dialog onOpenChange={(open) => !open && setEditing(false)}>
       <DialogTrigger asChild>
         <Button size="sm" variant="outline">
           {t("admin.dashboardDetailsButton")}
@@ -1041,13 +1128,30 @@ function RiderMonthDetailsDialog({
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
-        <div className="flex flex-wrap items-center gap-2 border-b pb-3 print:hidden">
-          <Button type="button" size="sm" variant="outline" onClick={print}>
-            <Printer className="ms-1.5 h-3.5 w-3.5" />
-            {t("admin.dashboardDownloadPdf")}
-          </Button>
-        </div>
-        <RiderMonthDetailsContent title={title} riderName={riderName} entry={entry} />
+        {!editing && (
+          <div className="flex flex-wrap items-center gap-2 border-b pb-3 print:hidden">
+            <Button type="button" size="sm" variant="outline" onClick={print}>
+              <Printer className="ms-1.5 h-3.5 w-3.5" />
+              {t("admin.dashboardDownloadPdf")}
+            </Button>
+            {canEdit && (
+              <Button type="button" size="sm" variant="outline" onClick={() => setEditing(true)}>
+                <Pencil className="ms-1.5 h-3.5 w-3.5" />
+                {t("admin.dashboardEditReportButton")}
+              </Button>
+            )}
+          </div>
+        )}
+        {editing ? (
+          <RiderMonthDetailsEditForm
+            entry={entry}
+            saving={saving}
+            onCancel={() => setEditing(false)}
+            onSave={handleSave}
+          />
+        ) : (
+          <RiderMonthDetailsContent title={title} riderName={riderName} entry={entry} />
+        )}
         {portal}
       </DialogContent>
     </Dialog>
@@ -1069,6 +1173,7 @@ function RiderSearchCard({
   delay,
   company,
   canRotatePhotos,
+  canEditReports,
   onFound,
   pickMetricValue,
 }: {
@@ -1077,6 +1182,11 @@ function RiderSearchCard({
   delay: number;
   company: CompanyLetterhead | null;
   canRotatePhotos: boolean;
+  // Gates the "تعديل" action on each history row's details dialog — the
+  // same reports_access='full' permission that gates uploading/managing
+  // reports in the first place, not the dashboard's own overviewAccess
+  // (which is all that gates this card existing at all).
+  canEditReports: boolean;
   // Lets the main dashboard's KPI tiles, charts, and "all riders" table all
   // filter themselves to the same rider as soon as one is found here,
   // instead of being disconnected searches. Passed as the rider's own
@@ -1090,16 +1200,18 @@ function RiderSearchCard({
   // of always falling back to an auto-detected "total" column.
   pickMetricValue: (row: Record<string, unknown>) => { label: string; value: unknown } | null;
 }) {
+  const queryClient = useQueryClient();
   const [searchInput, setSearchInput] = useState("");
   const [searching, setSearching] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [foundRider, setFoundRider] = useState<FoundRider | null>(null);
 
+  // Distinct from the daily dashboard's "rider-history" key — same rider
+  // ID, but this query is filtered to month-only rows, so the two must
+  // never share a cache entry.
+  const historyQueryKey = ["rider-history-monthly", foundRider?.id];
   const historyQuery = useQuery({
-    // Distinct from the daily dashboard's "rider-history" key — same rider
-    // ID, but this query is filtered to month-only rows, so the two must
-    // never share a cache entry.
-    queryKey: ["rider-history-monthly", foundRider?.id],
+    queryKey: historyQueryKey,
     enabled: !!foundRider,
     queryFn: async (): Promise<RiderHistoryEntry[]> => {
       const { data: rrRows, error } = await supabase
@@ -1267,13 +1379,19 @@ function RiderSearchCard({
                 <div className="text-base font-semibold">{foundRider.riderName || "—"}</div>
                 <div className="flex flex-wrap gap-x-3 gap-y-0.5">
                   {foundRider.iqamaNumber && (
-                    <div className="font-mono text-xs text-muted-foreground" dir="ltr">
-                      {t("admin.tableIqama")}: {foundRider.iqamaNumber}
+                    <div className="text-xs text-muted-foreground">
+                      {t("admin.tableIqama")}:{" "}
+                      <span className="font-mono" dir="ltr">
+                        {foundRider.iqamaNumber}
+                      </span>
                     </div>
                   )}
                   {foundRider.idNumber && (
-                    <div className="font-mono text-xs text-muted-foreground" dir="ltr">
-                      {t("admin.tableIdNumber")}: {foundRider.idNumber}
+                    <div className="text-xs text-muted-foreground">
+                      {t("admin.tableIdNumber")}:{" "}
+                      <span className="font-mono" dir="ltr">
+                        {foundRider.idNumber}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -1338,8 +1456,13 @@ function RiderSearchCard({
                           <RiderMonthDetailsDialog
                             title={reportDateLabel(entry.day, entry.month, entry.year, lang)}
                             riderName={foundRider?.riderName ?? null}
+                            riderId={foundRider!.id}
                             entry={entry}
                             company={company}
+                            canEdit={canEditReports}
+                            onSaved={() =>
+                              queryClient.invalidateQueries({ queryKey: historyQueryKey })
+                            }
                             t={t}
                           />
                         </TableCell>
@@ -1889,6 +2012,7 @@ function AdminOverviewMonthly() {
         delay={180}
         company={companyLetterhead}
         canRotatePhotos={adminCheck.data?.ridersAccess === "full"}
+        canEditReports={adminCheck.data?.reportsAccess === "full"}
         onFound={(riderQuery) => setHighlightQuery(riderQuery ?? "")}
         pickMetricValue={pickMetricValue}
       />

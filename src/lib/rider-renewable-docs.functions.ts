@@ -69,7 +69,17 @@ export const getRiderDocumentViewUrl = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => GetViewUrlInput.parse(d))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    await loadVerifiedRider(supabaseAdmin, data.riderId, data.password);
+    const rider = await loadVerifiedRider(supabaseAdmin, data.riderId, data.password);
+    // Viewing the actual document image (unlike seeing its status, or
+    // replacing it) is refused for a rider who never set a password —
+    // rider_password_ok alone can't gate this, since it treats "no
+    // password set" as an automatic pass for anyone who knows the iqama
+    // number. A rider with no password gets everything else on this page
+    // the same way (that's the existing site-wide model), just not a view
+    // of a document that can carry their photo, full name and ID number.
+    if (!rider.hasPassword) {
+      throw new Error("لازم تعمل كلمة مرور لحسابك الأول عشان تقدر تعرض المستند");
+    }
 
     const { data: row } = await supabaseAdmin
       .from("rider_documents")

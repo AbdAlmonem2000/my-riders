@@ -33,6 +33,10 @@ import {
   UserCog,
   Users,
   AlertCircle,
+  Wallet,
+  Calculator,
+  ClipboardList,
+  MinusCircle,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -267,6 +271,26 @@ const NAV_TABS: NavEntry[] = [
     ],
   },
   {
+    key: "admin.navInvoices",
+    icon: Calculator,
+    children: [
+      { to: "/admin/invoices", key: "admin.navAccountsInvoices", icon: FileText, exact: false },
+      {
+        to: "/admin/deductions",
+        key: "admin.navAccountsDeductions",
+        icon: MinusCircle,
+        exact: true,
+      },
+      { to: "/admin/salaries", key: "admin.navAccountsSalaries", icon: Wallet, exact: false },
+      {
+        to: "/admin/deductions-report",
+        key: "admin.navAccountsReport",
+        icon: ClipboardList,
+        exact: false,
+      },
+    ],
+  },
+  {
     to: "/admin/documents" as const,
     key: "admin.navDocuments" as const,
     icon: FileText,
@@ -340,6 +364,10 @@ interface PagePermissions {
   ridersAccess: "none" | "view" | "full";
   reportsAccess: "none" | "view" | "full";
   reportsDailyAccess: boolean;
+  invoicesAccess: "none" | "view" | "full";
+  deductionsAccess: "none" | "view" | "full";
+  salariesAccess: "none" | "view" | "full";
+  deductionsReportAccess: boolean;
   documentsAccess: "none" | "view_only" | "full";
   lettersAccess: "none" | "view" | "full";
   notificationsAccess: boolean;
@@ -354,6 +382,10 @@ const PAGE_ACCESS: Record<string, (d: PagePermissions) => boolean> = {
   "/admin/riders": (d) => d.ridersAccess !== "none",
   "/admin/reports": (d) => d.reportsAccess !== "none" && d.reportsDailyAccess,
   "/admin/reports-monthly": (d) => d.reportsAccess !== "none",
+  "/admin/invoices": (d) => d.invoicesAccess !== "none",
+  "/admin/deductions": (d) => d.deductionsAccess !== "none",
+  "/admin/salaries": (d) => d.salariesAccess !== "none",
+  "/admin/deductions-report": (d) => d.deductionsReportAccess,
   "/admin/documents": (d) => d.documentsAccess !== "none",
   "/admin/operating-cards": (d) => d.documentsAccess !== "none" && d.operatingCardsAccess,
   "/admin/expiry-alerts": (d) => d.documentsAccess !== "none" && d.expiryAlertsAccess,
@@ -367,7 +399,7 @@ function AdminLayout() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user } = Route.useRouteContext();
-  const { t } = useLanguage();
+  const { t, calendar } = useLanguage();
   const isAdminFn = useServerFn(checkIsAdmin);
   const listAnnouncementsFn = useServerFn(listAnnouncements);
   const markAnnouncementsReadFn = useServerFn(markAnnouncementsRead);
@@ -838,7 +870,9 @@ function AdminLayout() {
           </nav>
         </aside>
 
-        <main className="min-w-0 flex-1 space-y-6">
+        {/* Keyed on the display calendar so every page's memoized date
+            labels are rebuilt when it's switched from the account menu. */}
+        <main key={calendar} className="min-w-0 flex-1 space-y-6">
           <Outlet />
         </main>
       </div>

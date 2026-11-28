@@ -1,3 +1,5 @@
+import { getDisplayCalendar, hijriDayLabel } from "@/lib/calendar-pref";
+
 // Kept separate from excel.ts (which pulls in the ~480KB xlsx library) so
 // pages that only need a month's display name — the public rider lookup
 // page, the admin dashboard — don't pay for parsing Excel files they never
@@ -47,6 +49,7 @@ export function reportDateLabel(
   year: number,
   lang: "ar" | "en" = "ar",
 ) {
+  if (day && getDisplayCalendar() === "hijri") return hijriDayLabel(year, month, day, lang);
   const month_ = monthLabel(month, year, lang);
   return day ? `${day} ${month_}` : month_;
 }

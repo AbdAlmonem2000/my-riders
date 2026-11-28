@@ -66,6 +66,8 @@ import {
   tierLabel,
   TierPicker,
   DocumentsAccessPicker,
+  AccountsAccessFields,
+  accountsAccessSummary,
   type TieredAccess,
   type DocumentsAccess,
 } from "@/components/access-tier-picker";
@@ -91,6 +93,13 @@ interface Permissions {
   ridersDeleteAccess: boolean;
   ridersBlockAccess: boolean;
   reportsAccess: TieredAccess;
+  // Its own standalone permission, never tied to reportsAccess — payroll
+  // data is sensitive enough to grant separately from report viewing.
+  invoicesAccess: TieredAccess;
+  // The other pages under الحسابات, each granted separately.
+  deductionsAccess: TieredAccess;
+  salariesAccess: TieredAccess;
+  deductionsReportAccess: boolean;
   documentsAccess: DocumentsAccess;
   lettersAccess: TieredAccess;
   notificationsAccess: boolean;
@@ -330,6 +339,11 @@ function PermissionsFields({
           t={t}
         />
       </div>
+      <AccountsAccessFields
+        value={value}
+        onChange={(next) => onChange({ ...value, ...next })}
+        t={t}
+      />
       <div className="space-y-1.5">
         <Label className="text-xs">{t("users.documentsAccessLabel")}</Label>
         <DocumentsAccessPicker
@@ -462,6 +476,10 @@ const DEFAULT_PERMISSIONS: Permissions = {
   ridersDeleteAccess: false,
   ridersBlockAccess: false,
   reportsAccess: "none",
+  invoicesAccess: "none",
+  deductionsAccess: "none",
+  salariesAccess: "none",
+  deductionsReportAccess: false,
   documentsAccess: "none",
   lettersAccess: "none",
   notificationsAccess: false,
@@ -485,6 +503,10 @@ const ALL_ACCESS_PERMISSIONS: Permissions = {
   ridersDeleteAccess: true,
   ridersBlockAccess: true,
   reportsAccess: "full",
+  invoicesAccess: "full",
+  deductionsAccess: "full",
+  salariesAccess: "full",
+  deductionsReportAccess: true,
   documentsAccess: "full",
   lettersAccess: "full",
   notificationsAccess: true,
@@ -965,7 +987,7 @@ function AdminUsers() {
           {staffQuery.data && staffQuery.data.length > 0 && (
             <div className="overflow-hidden rounded-xl border">
               <div className="max-h-[30rem] overflow-auto">
-                <Table>
+                <Table wrapperClassName="overflow-visible">
                   <TableHeader className="sticky top-0 z-10 bg-muted [&_th]:h-9 [&_th]:text-xs">
                     <TableRow className="hover:bg-transparent">
                       <TableHead className="min-w-35">{t("users.tableName")}</TableHead>
@@ -1016,6 +1038,11 @@ function AdminUsers() {
                                 {tierLabel(s.reportsAccess, "users.reportsAccessFullLabel", t)}
                               </Badge>
                             )}
+                            {accountsAccessSummary(s, t) && (
+                              <Badge variant="secondary" className="text-[10px]">
+                                {t("admin.navInvoices")}: {accountsAccessSummary(s, t)}
+                              </Badge>
+                            )}
                             {s.documentsAccess !== "none" && (
                               <Badge variant="secondary" className="text-[10px]">
                                 {t("admin.navDocuments")}:{" "}
@@ -1046,6 +1073,7 @@ function AdminUsers() {
                               !s.notificationsAccess &&
                               s.ridersAccess === "none" &&
                               s.reportsAccess === "none" &&
+                              !accountsAccessSummary(s, t) &&
                               s.documentsAccess === "none" &&
                               s.lettersAccess === "none" && (
                                 <span className="text-xs text-muted-foreground">

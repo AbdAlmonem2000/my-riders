@@ -29,10 +29,10 @@ export async function loadVerifiedRider(
   supabaseAdmin: any,
   riderId: string,
   password: string,
-): Promise<{ id: string; company_id: string }> {
+): Promise<{ id: string; company_id: string; hasPassword: boolean }> {
   const { data: rider } = await supabaseAdmin
     .from("riders")
-    .select("id, company_id, is_blocked")
+    .select("id, company_id, is_blocked, password_hash")
     .eq("id", riderId)
     .maybeSingle();
   if (!rider) throw new Error("المندوب غير موجود");
@@ -49,7 +49,7 @@ export async function loadVerifiedRider(
   });
   if (error || !ok) throw new Error("كلمة المرور غير صحيحة");
 
-  return { id: rider.id, company_id: rider.company_id };
+  return { id: rider.id, company_id: rider.company_id, hasPassword: rider.password_hash != null };
 }
 
 // Step 1 of the rider uploading their own photo: once their password

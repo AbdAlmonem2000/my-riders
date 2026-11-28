@@ -428,12 +428,19 @@ function RiderOwnPhotoUpload({
 function RiderRenewableDoc({
   riderId,
   password,
+  hasPassword,
   info,
   t,
   onUpdated,
 }: {
   riderId: string;
   password: string;
+  // Viewing the actual document image is refused server-side (see
+  // getRiderDocumentViewUrl) for a rider who never set a password — the eye
+  // button below is hidden for the same reason, not just as a UI nicety.
+  // Status and the upload/update action stay available either way, same as
+  // every other passwordless-rider capability on this page.
+  hasPassword: boolean;
   info: RenewableDocInfo;
   t: (key: TranslationKey) => string;
   onUpdated: () => void;
@@ -517,7 +524,7 @@ function RiderRenewableDoc({
           {t(`documents.type.${info.docType}` as TranslationKey)}
         </span>
         <div className="flex items-center gap-1.5">
-          {info.fileName && !editing && (
+          {info.fileName && hasPassword && !editing && (
             <button
               type="button"
               onClick={handleView}
@@ -591,10 +598,12 @@ function RiderRenewableDoc({
 function RiderRenewableDocsCard({
   riderId,
   password,
+  hasPassword,
   t,
 }: {
   riderId: string;
   password: string;
+  hasPassword: boolean;
   t: (key: TranslationKey) => string;
 }) {
   const queryClient = useQueryClient();
@@ -611,6 +620,10 @@ function RiderRenewableDocsCard({
     <Card>
       <CardHeader className="pb-3">
         <CardTitle className="text-sm">{t("rider.renewableDocsTitle")}</CardTitle>
+        <p className="text-xs text-muted-foreground">
+          {t("rider.renewableDocsHint")}
+          {!hasPassword && ` ${t("rider.renewableDocsPasswordHint")}`}
+        </p>
       </CardHeader>
       <CardContent className="space-y-3">
         {docsQuery.data.map((info) => (
@@ -618,6 +631,7 @@ function RiderRenewableDocsCard({
             key={info.docType}
             riderId={riderId}
             password={password}
+            hasPassword={hasPassword}
             info={info}
             t={t}
             onUpdated={() => queryClient.invalidateQueries({ queryKey })}
@@ -1261,7 +1275,12 @@ function RiderPage() {
                 </CardContent>
               </Card>
 
-              <RiderRenewableDocsCard riderId={activeRider.rider_id} password={activePw} t={t} />
+              <RiderRenewableDocsCard
+                riderId={activeRider.rider_id}
+                password={activePw}
+                hasPassword={activeRider.rider_has_password}
+                t={t}
+              />
 
               <Card>
                 <CardHeader className="pb-3">

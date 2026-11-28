@@ -4,21 +4,80 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useLanguage } from "@/lib/i18n";
+import { gregorianToHijri, hijriToGregorian } from "@/lib/hijri";
+import { HijriCalendarGrid } from "@/components/hijri-calendar";
 
 function digitsOnly(v: string): string {
   return v.replace(/\D/g, "");
 }
 
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const CALENDAR_STORAGE_KEY = "dateInputCalendarType";
+// Several DateInputDMY instances are often mounted together (a from/to date
+// range, several document rows) — broadcasting a toggle so they all switch
+// together, instead of each only picking up the shared preference on its
+// next mount, keeps one range/table from showing a mix of calendars.
+const CALENDAR_TYPE_EVENT = "dateInputCalendarTypeChange";
 
-// A day/month/year triplet, always in that display order. A native
-// <input type="date"> formats itself by the browser's own UI language, not
-// this app's lang/dir — so on an English-locale browser it shows
-// mm/dd/yyyy even inside this Arabic, RTL app, regardless of the page's own
-// language toggle. This renders the order explicitly instead, plus a
-// calendar button for picking a date visually — either one updates the
-// same ISO "yyyy-mm-dd" string every caller already expects (empty string
-// while the three typed segments aren't all filled in yet).
+type CalendarType = "gregorian" | "hijri";
+
+function loadStoredCalendarType(): CalendarType {
+  try {
+    return localStorage.getItem(CALENDAR_STORAGE_KEY) === "hijri" ? "hijri" : "gregorian";
+  } catch {
+    return "gregorian";
+  }
+}
+
+function saveStoredCalendarType(calendar: CalendarType) {
+  try {
+    localStorage.setItem(CALENDAR_STORAGE_KEY, calendar);
+  } catch {
+    // Private/blocked storage — the toggle still works for this field, it
+    // just won't be remembered for the next one.
+  }
+  window.dispatchEvent(new CustomEvent<CalendarType>(CALENDAR_TYPE_EVENT, { detail: calendar }));
+}
+
+// The three typed fields always hold a day/month/year in whichever calendar
+// is currently selected, but the ISO string this component emits/receives is
+// always Gregorian — every caller already expects and stores that, so the
+// Hijri option stays entirely internal to this one component.
+function fieldsFromIso(iso: string, calendar: CalendarType): { d: string; m: string; y: string } {
+  const p = ISO_RE.exec(iso || "");
+  if (!p) return { d: "", m: "", y: "" };
+  if (calendar === "gregorian") return { d: p[3], m: p[2], y: p[1] };
+  const h = gregorianToHijri(Number(p[1]), Number(p[2]), Number(p[3]));
+  return {
+    d: String(h.day).padStart(2, "0"),
+    m: String(h.month).padStart(2, "0"),
+    y: String(h.year),
+  };
+}
+
+// A single digit already means something ("4" is the 4th month) — padded to
+// two digits here even before the field is padded on screen, so leaving it
+// at one digit never wrongly reads as an incomplete/invalid date.
+function isoFromFields(d: string, m: string, y: string, calendar: CalendarType): string {
+  const complete =
+    d.length >= 1 && d.length <= 2 && m.length >= 1 && m.length <= 2 && y.length === 4;
+  if (!complete) return "";
+  if (calendar === "gregorian") return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  const g = hijriToGregorian(Number(y), Number(m), Number(d));
+  if (!g) return "";
+  return `${String(g.year).padStart(4, "0")}-${String(g.month).padStart(2, "0")}-${String(g.day).padStart(2, "0")}`;
+}
+
+// A native <input type="date"> formats itself by the browser's own UI
+// language, not this app's lang/dir — so on an English-locale browser it
+// shows mm/dd/yyyy even inside this Arabic, RTL app, regardless of the
+// page's own language toggle. This renders the order explicitly instead,
+// plus a calendar button for picking a date visually, and a toggle for
+// typing the day/month/year in the Hijri calendar instead of the Gregorian
+// one — either path updates the same ISO "yyyy-mm-dd" (Gregorian) string
+// every caller already expects (empty string while the three typed segments
+// aren't all filled in yet, or while they don't form a real date).
 export function DateInputDMY({
   value,
   onChange,
@@ -28,35 +87,50 @@ export function DateInputDMY({
   onChange: (value: string) => void;
   id?: string;
 }) {
-  const parsed = ISO_RE.exec(value || "");
-  const [day, setDay] = useState(parsed ? parsed[3] : "");
-  const [month, setMonth] = useState(parsed ? parsed[2] : "");
-  const [year, setYear] = useState(parsed ? parsed[1] : "");
+  const { t } = useLanguage();
+  const [calendar, setCalendar] = useState<CalendarType>(loadStoredCalendarType);
+  const [fields] = useState(() => fieldsFromIso(value, calendar));
+  const [day, setDay] = useState(fields.d);
+  const [month, setMonth] = useState(fields.m);
+  const [year, setYear] = useState(fields.y);
   const [calendarOpen, setCalendarOpen] = useState(false);
 
-  // Stays in sync when the parent resets/loads a different value, e.g.
-  // switching which document's date is being edited. But emit() below
-  // already fires onChange after just the day/month's FIRST digit (so a
-  // parent watching live sees a provisional value right away) — if that
-  // round-trips back here as a new `value` prop, this effect used to
-  // overwrite the field mid-keystroke with ITS OWN padded echo (typing "1"
-  // of "12" would immediately snap to "01" on screen before the "2" was
-  // even typed). Skipping the resync when the incoming value is just that
-  // echo — the same day/month, zero-padded or not — keeps the on-screen
-  // field exactly as typed until the real pad-on-blur below runs.
+  // Picks up a calendar-type toggle made on another DateInputDMY instance
+  // mounted at the same time (e.g. the other end of a from/to date range),
+  // so both switch together instead of only the one the user clicked.
   useEffect(() => {
-    const p = ISO_RE.exec(value || "");
-    const newDay = p ? p[3] : "";
-    const newMonth = p ? p[2] : "";
-    const newYear = p ? p[1] : "";
-    const isOwnEcho =
-      (newDay === day || newDay === day.padStart(2, "0")) &&
-      (newMonth === month || newMonth === month.padStart(2, "0")) &&
-      newYear === year;
-    if (isOwnEcho) return;
-    setDay(newDay);
-    setMonth(newMonth);
-    setYear(newYear);
+    const handler = (e: Event) => {
+      const next = (e as CustomEvent<CalendarType>).detail;
+      setCalendar(next);
+      const f = fieldsFromIso(value, next);
+      setDay(f.d);
+      setMonth(f.m);
+      setYear(f.y);
+    };
+    window.addEventListener(CALENDAR_TYPE_EVENT, handler);
+    return () => window.removeEventListener(CALENDAR_TYPE_EVENT, handler);
+  }, [value]);
+
+  // Tracks the exact ISO string this component itself last emitted, so the
+  // resync effect below can tell "the parent echoed back what we just sent"
+  // apart from "the parent loaded an unrelated value" (switching which
+  // document/row is being edited) — the two look identical by value alone
+  // once the echo is the empty string. Before this was a same-value
+  // heuristic, editing just the year of an existing date (select-all-on-
+  // focus, then retyping the 4 digits one at a time) went through a
+  // mid-edit state with less than 4 year digits; emit() correctly reports
+  // that as incomplete and calls onChange(""), but the old heuristic didn't
+  // recognize "" as its own echo and wiped the day/month fields too —
+  // clearing the whole on-screen date over a one-digit edit to the year.
+  const lastEmitted = useRef(value);
+
+  useEffect(() => {
+    if (value === lastEmitted.current) return;
+    const fields = fieldsFromIso(value, calendar);
+    setDay(fields.d);
+    setMonth(fields.m);
+    setYear(fields.y);
+    lastEmitted.current = value;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
 
@@ -64,14 +138,23 @@ export function DateInputDMY({
   const yearRef = useRef<HTMLInputElement>(null);
   const dayRef = useRef<HTMLInputElement>(null);
 
-  // A single digit already means something ("4" is the 4th month) — padded
-  // to two digits here for the emitted ISO value even before the field is
-  // padded on screen, so leaving it at one digit never wrongly reads as an
-  // incomplete/invalid date.
   const emit = (d: string, m: string, y: string) => {
-    const complete =
-      d.length >= 1 && d.length <= 2 && m.length >= 1 && m.length <= 2 && y.length === 4;
-    onChange(complete ? `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}` : "");
+    const iso = isoFromFields(d, m, y, calendar);
+    lastEmitted.current = iso;
+    onChange(iso);
+  };
+
+  // Switching calendars re-derives the three fields from the authoritative
+  // (always-Gregorian) `value`, rather than trying to reinterpret whatever
+  // digits happen to be on screen — a mid-typed, incomplete date just clears
+  // instead of being misread as the other calendar.
+  const handleCalendarTypeChange = (next: CalendarType) => {
+    setCalendar(next);
+    saveStoredCalendarType(next);
+    const fields = fieldsFromIso(value, next);
+    setDay(fields.d);
+    setMonth(fields.m);
+    setYear(fields.y);
   };
 
   const padOnBlur = (v: string, set: (v: string) => void) => {
@@ -83,25 +166,34 @@ export function DateInputDMY({
   // instead of inserting into it.
   const selectOnFocus = (e: React.FocusEvent<HTMLInputElement>) => e.target.select();
 
-  const selectedDate =
-    day.length === 2 && month.length === 2 && year.length === 4
-      ? new Date(Number(year), Number(month) - 1, Number(day))
-      : undefined;
-
-  const handleCalendarSelect = (date: Date | undefined) => {
-    if (!date) return;
-    const d = String(date.getDate()).padStart(2, "0");
-    const m = String(date.getMonth() + 1).padStart(2, "0");
-    const y = String(date.getFullYear());
-    setDay(d);
-    setMonth(m);
-    setYear(y);
-    onChange(`${y}-${m}-${d}`);
+  // Shared by both visual pickers below — the Gregorian one hands back a
+  // Date, the Hijri one already resolves its own clicked day straight to a
+  // Gregorian ISO string, so this is the single place that updates the
+  // on-screen fields and notifies the parent either way.
+  const applySelectedIso = (iso: string) => {
+    const fields = fieldsFromIso(iso, calendar);
+    setDay(fields.d);
+    setMonth(fields.m);
+    setYear(fields.y);
+    lastEmitted.current = iso;
+    onChange(iso);
     setCalendarOpen(false);
   };
 
+  const isoParsed = ISO_RE.exec(value || "");
+  const selectedDate = isoParsed
+    ? new Date(Number(isoParsed[1]), Number(isoParsed[2]) - 1, Number(isoParsed[3]))
+    : undefined;
+
+  const handleCalendarSelect = (date: Date | undefined) => {
+    if (!date) return;
+    applySelectedIso(
+      `${String(date.getFullYear()).padStart(4, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`,
+    );
+  };
+
   return (
-    <div id={id} dir="ltr" className="flex items-center gap-1.5">
+    <div id={id} dir="ltr" className="flex flex-wrap items-center gap-1.5">
       <Input
         ref={dayRef}
         value={day}
@@ -164,15 +256,29 @@ export function DateInputDMY({
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-auto p-0" align="start">
-          <Calendar
-            mode="single"
-            captionLayout="dropdown"
-            selected={selectedDate}
-            onSelect={handleCalendarSelect}
-            defaultMonth={selectedDate}
-          />
+          {calendar === "gregorian" ? (
+            <Calendar
+              mode="single"
+              captionLayout="dropdown"
+              selected={selectedDate}
+              onSelect={handleCalendarSelect}
+              defaultMonth={selectedDate}
+            />
+          ) : (
+            <HijriCalendarGrid selectedIso={value} onSelect={applySelectedIso} />
+          )}
         </PopoverContent>
       </Popover>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="h-9 shrink-0 px-2 text-xs"
+        onClick={() => handleCalendarTypeChange(calendar === "gregorian" ? "hijri" : "gregorian")}
+        title={calendar === "gregorian" ? t("dateInput.hijri") : t("dateInput.gregorian")}
+      >
+        {calendar === "gregorian" ? t("dateInput.gregorian") : t("dateInput.hijri")}
+      </Button>
     </div>
   );
 }

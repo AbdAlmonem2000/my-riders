@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Check, ChevronDown, Globe, LogOut, Moon, Sun } from "lucide-react";
+import { CalendarDays, Check, ChevronDown, Globe, LogOut, Moon, Sun } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,7 +32,7 @@ export function UserMenu({
   onSignOut: () => void;
   children?: ReactNode;
 }) {
-  const { t, lang, setLang } = useLanguage();
+  const { t, lang, setLang, calendar, setCalendar } = useLanguage();
   const { theme, toggleTheme } = useTheme();
 
   return (
@@ -79,6 +79,21 @@ export function UserMenu({
           >
             <span dir={l.dir}>{l.label}</span>
             {lang === l.code && <Check className="h-4 w-4 text-primary" />}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
+          <CalendarDays className="h-3.5 w-3.5" />
+          {t("menu.calendar")}
+        </DropdownMenuLabel>
+        {(["gregorian", "hijri"] as const).map((c) => (
+          <DropdownMenuItem
+            key={c}
+            className="cursor-pointer justify-between"
+            onClick={() => setCalendar(c)}
+          >
+            <span>{c === "gregorian" ? t("dateInput.gregorian") : t("dateInput.hijri")}</span>
+            {calendar === c && <Check className="h-4 w-4 text-primary" />}
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />

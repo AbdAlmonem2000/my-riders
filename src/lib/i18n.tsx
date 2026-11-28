@@ -1,4 +1,9 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import {
+  loadStoredDisplayCalendar,
+  storeDisplayCalendar,
+  type CalendarType,
+} from "@/lib/calendar-pref";
 
 export type Lang = "ar" | "en";
 
@@ -9,6 +14,306 @@ const STORAGE_KEY = "app-lang";
 const dict = {
   "common.viewModeCards": { ar: "عرض بطاقات", en: "Card view" },
   "common.viewModeTable": { ar: "عرض جدول", en: "Table view" },
+  "dateInput.gregorian": { ar: "ميلادي", en: "Gregorian" },
+  "dateInput.hijri": { ar: "هجري", en: "Hijri" },
+
+  "invoices.pageTitle": { ar: "الحسابات", en: "Accounts" },
+  "invoices.pageDesc": {
+    ar: "الفواتير الشهرية، وخصومات الشركة، ورواتب المناديب — مربوطين ببعض.",
+    en: "Monthly invoices, company deductions, and rider salaries — all linked together.",
+  },
+  "invoices.createButton": { ar: "إنشاء فاتورة جديدة", en: "New invoice" },
+  "invoices.nameLabel": { ar: "اسم الفاتورة", en: "Invoice name" },
+  "invoices.namePlaceholder": { ar: "مثلاً: فاتورة هنقر", en: "e.g. HungerStation invoice" },
+  "invoices.createSubmit": { ar: "إنشاء", en: "Create" },
+  "invoices.emptyList": { ar: "لا توجد فواتير لهذا الشهر", en: "No invoices for this month" },
+  "invoices.riderCountLabel": { ar: "عدد المناديب", en: "Riders" },
+  "invoices.deleteConfirmTitle": { ar: "حذف الفاتورة؟", en: "Delete this invoice?" },
+  "invoices.deleteConfirmDesc": {
+    ar: "سيتم حذف الفاتورة وكل الشيتات والبيانات المرتبطة بها نهائيًا. لا يمكن التراجع.",
+    en: "The invoice and all its sheets and data will be permanently deleted. This cannot be undone.",
+  },
+  "invoices.toastCreated": { ar: "تم إنشاء الفاتورة", en: "Invoice created" },
+  "invoices.toastCreateFailed": { ar: "فشل إنشاء الفاتورة", en: "Failed to create the invoice" },
+  "invoices.toastDeleted": { ar: "تم حذف الفاتورة", en: "Invoice deleted" },
+  "invoices.toastDeleteFailed": { ar: "فشل حذف الفاتورة", en: "Failed to delete the invoice" },
+  "invoices.backButton": { ar: "رجوع للفواتير", en: "Back to invoices" },
+  "invoices.sheetsTitle": { ar: "الشيتات المرفوعة", en: "Uploaded sheets" },
+  "invoices.uploadButton": { ar: "رفع شيت", en: "Upload sheet" },
+  "invoices.uploading": { ar: "جارٍ الرفع...", en: "Uploading..." },
+  "invoices.toastUploadFailed": { ar: "فشل رفع الشيت", en: "Failed to upload the sheet" },
+  "invoices.toastNoIdColumn": {
+    ar: "لازم عمود رقم إقامة أو ID في الملف",
+    en: "The file needs an Iqama or ID column",
+  },
+  "invoices.toastEmptyFile": { ar: "الملف فاضي", en: "The file is empty" },
+  "invoices.deleteSheetConfirmTitle": { ar: "حذف الشيت؟", en: "Delete this sheet?" },
+  "invoices.deleteSheetConfirmDesc": {
+    ar: "سيتم حذف كل الأعمدة اللي جاية من الشيت ده من كل المناديب.",
+    en: "Every column this sheet contributed will be removed from every rider row.",
+  },
+  "invoices.toastSheetDeleted": { ar: "تم حذف الشيت", en: "Sheet deleted" },
+  "invoices.toastSheetDeleteFailed": { ar: "فشل حذف الشيت", en: "Failed to delete the sheet" },
+  "invoices.columnsTitle": { ar: "أعمدة الفاتورة", en: "Invoice columns" },
+  "invoices.columnsDesc": {
+    ar: "حدد كل عمود: هل هو إضافة، خصم، أم يتجاهل من الإجمالي؟",
+    en: "Mark each column as an addition, a deduction, or ignored from the total.",
+  },
+  "invoices.columnNameLabel": { ar: "اسم العمود", en: "Column" },
+  "invoices.roleLabel": { ar: "النوع", en: "Type" },
+  "invoices.searchPlaceholder": {
+    ar: "ابحث بالاسم أو رقم الإقامة أو الـ ID...",
+    en: "Search by name, Iqama, or ID...",
+  },
+  "invoices.exportButton": { ar: "تصدير Excel", en: "Export Excel" },
+  "invoices.toastCellSaveFailed": { ar: "فشل حفظ التعديل", en: "Failed to save the edit" },
+  "invoices.monthSummaryTitle": { ar: "ملخص الشهر", en: "Month summary" },
+  "invoices.monthSummaryDesc": {
+    ar: "إجمالي كل مندوب من كل فاتورة في الشهر ده، مجمّعين في جدول واحد.",
+    en: "Every rider's total from each invoice this month, merged into one table.",
+  },
+  "invoices.monthSummaryEmpty": {
+    ar: "لا توجد فواتير لهذا الشهر لتلخيصها",
+    en: "No invoices this month to summarize",
+  },
+  "invoices.summarySheetName": { ar: "ملخص", en: "Summary" },
+  "invoices.iqamaLabel": { ar: "رقم الإقامة", en: "Iqama Number" },
+  "invoices.idNumberLabel": { ar: "الـ ID", en: "ID" },
+  "invoices.addColumnButton": { ar: "إضافة عمود", en: "Add column" },
+  "invoices.columnValueLabel": { ar: "القيمة (اختياري)", en: "Value (optional)" },
+  "invoices.scopeAll": { ar: "لكل المناديب", en: "Every rider" },
+  "invoices.scopeSelected": { ar: "المحددين فقط", en: "Selected only" },
+  "invoices.scopeAllHint": {
+    ar: "هتتسجل لكل المناديب — علّم مناديب في الجدول لو عايزها لناس محددة بس، وتقدر تعدّل قيمة أي مندوب بعدين من الجدول.",
+    en: "Applies to every rider — tick riders in the table to target only them. Any rider can still be edited in the table afterwards.",
+  },
+  "invoices.fillColumnButton": { ar: "تعيين قيمة", en: "Set value" },
+  "invoices.fillColumnTitle": { ar: "تعيين قيمة للعمود", en: "Set column value" },
+  "invoices.fillValueLabel": { ar: "القيمة", en: "Value" },
+  "invoices.fillBlankHint": {
+    ar: "سيب الخانة فاضية لمسح القيمة.",
+    en: "Leave it blank to clear the value.",
+  },
+  "invoices.fillSubmit": { ar: "تطبيق", en: "Apply" },
+  "invoices.toastColumnFilled": { ar: "تم تحديث القيم", en: "Values updated" },
+  "invoices.toastColumnFillFailed": { ar: "فشل تحديث القيم", en: "Failed to update the values" },
+  "invoices.toastInvalidNumber": { ar: "القيمة لازم تكون رقم", en: "The value must be a number" },
+  "invoices.switchToAddition": { ar: "تحويل لإضافة", en: "Make it an addition" },
+  "invoices.switchToDeduction": { ar: "تحويل لخصم", en: "Make it a deduction" },
+  "invoices.deleteColumnConfirmTitle": { ar: "حذف العمود", en: "Delete column" },
+  "invoices.deleteColumnConfirmDesc": {
+    ar: "هيتمسح العمود وكل قيمه من ملخص الشهر ده. لا يمكن التراجع.",
+    en: "The column and all its values will be removed from this month's summary. This cannot be undone.",
+  },
+  "invoices.toastColumnDeleted": { ar: "تم حذف العمود", en: "Column deleted" },
+  "invoices.toastColumnDeleteFailed": { ar: "فشل حذف العمود", en: "Failed to delete the column" },
+  "invoices.columnNoteLabel": { ar: "ملاحظة (اختياري)", en: "Note (optional)" },
+  "invoices.toastColumnAdded": { ar: "تمت إضافة العمود", en: "Column added" },
+  "invoices.toastColumnAddFailed": { ar: "فشلت إضافة العمود", en: "Failed to add the column" },
+  "invoices.manualBadge": { ar: "يدوي", en: "Manual" },
+  "invoices.deleteSelectedButton": { ar: "حذف المحدد", en: "Delete selected" },
+  "invoices.deleteRowsConfirmTitle": {
+    ar: "حذف المناديب المحددين؟",
+    en: "Delete selected riders?",
+  },
+  "invoices.deleteRowsConfirmDesc": {
+    ar: "سيتم حذف صفوفهم من هذه الفاتورة نهائيًا — بكل بياناتها. لا يمكن التراجع.",
+    en: "Their rows in this invoice will be permanently deleted, data and all. This cannot be undone.",
+  },
+  "invoices.toastRowsDeleted": { ar: "تم الحذف", en: "Deleted" },
+  "invoices.toastRowsDeleteFailed": { ar: "فشل الحذف", en: "Delete failed" },
+  "invoices.extraColumnsButton": { ar: "أعمدة إضافية", en: "Extra columns" },
+  "invoices.statsTitle": { ar: "ملخص سريع", en: "Quick totals" },
+  "invoices.excludeSelectedButton": {
+    ar: "استبعاد المحدد من العرض",
+    en: "Exclude selected from view",
+  },
+  "invoices.restoreExcludedButton": { ar: "إظهار الكل تاني", en: "Show all again" },
+  "invoices.summaryReadOnlyNotice": {
+    ar: "قيم الفواتير بتتعدل من صفحة الفاتورة نفسها — أما الأعمدة اليدوية اللي بتضيفها هنا (إضافة أو خصم) فبتتعدل مباشرة من الجدول.",
+    en: "Invoice values are edited from the invoice itself — manual columns you add here (additions or deductions) are edited right in this table.",
+  },
+  "invoices.save": { ar: "حفظ", en: "Save" },
+  "invoices.formulaColumnButton": { ar: "عمود محسوب", en: "Calculated column" },
+  "invoices.formulaBadge": { ar: "محسوب", en: "Calculated" },
+  "invoices.formulaHint": {
+    ar: "العمود ده بيتحسب لكل مندوب لوحده من قيمتين وعملية. مثال: سعر الطلب = إجمالي الطلبات ÷ عدد الطلبات، وبعدين سعر جديد = سعر الطلب − 1، وبعدين الإجمالي الجديد = سعر جديد × عدد الطلبات.",
+    en: "Computed for each rider from two values and an operator. E.g. order price = orders total ÷ order count, then new price = order price − 1, then new total = new price × order count.",
+  },
+  "invoices.formulaNamePlaceholder": { ar: "مثال: سعر الطلب", en: "e.g. Order price" },
+  "invoices.formulaFirstValue": { ar: "القيمة الأولى", en: "First value" },
+  "invoices.formulaSecondValue": { ar: "القيمة التانية", en: "Second value" },
+  "invoices.formulaPickColumn": { ar: "اختار عمود", en: "Pick a column" },
+  "invoices.formulaFixedNumber": { ar: "رقم ثابت…", en: "Fixed number…" },
+  "invoices.formulaIncomplete": {
+    ar: "اكتب اسم العمود واختار القيمتين",
+    en: "Enter a name and pick both values",
+  },
+  "invoices.formulaRoleHint": {
+    ar: 'لو هتعتمد الإجمالي الجديد بدل القديم: خلّي العمود ده "إضافة" والإجمالي القديم "تجاهل".',
+    en: 'To pay the new total instead of the original one: mark this column "Addition" and the original total "Ignore".',
+  },
+  "invoices.deleteInvoiceColumnConfirmDesc": {
+    ar: "هيتمسح العمود من الفاتورة (ولو يدوي، هتتمسح قيمه كمان). لا يمكن التراجع.",
+    en: "The column will be removed from the invoice (with its values, if manual). This cannot be undone.",
+  },
+  "invoices.companyDeductionsTitle": { ar: "خصومات الشركة", en: "Company deductions" },
+  "invoices.companyDeductionsDesc": {
+    ar: '"سلف" و"مديونيات سابقة" ثابتين، وتقدر تضيف أي خصم تاني. ارفع رصيد كل مندوب مرة واحدة أو سجّله يدوي — مش مربوط بشهر. وفي صفحة الرواتب بتختار كل شهر تخصم أنهي خصم وبأنهي نسبة، والمتبقي بيترحّل لوحده.',
+    en: '"Advances" and "Previous debts" are built in; add any other deduction you need. Upload each rider\'s balance once or record it by hand — it isn\'t tied to a month. Each month, the salary page applies whichever deductions you choose, and what\'s left carries over on its own.',
+  },
+  "invoices.createDeductionList": { ar: "إنشاء خصم جديد", en: "New deduction" },
+  "invoices.noDeductionLists": {
+    ar: "لسه مفيش خصومات — اعمل خصم جديد (مثلًا سلف) وارفع شيت الأرصدة",
+    en: "No deductions yet — create one (e.g. Advances) and upload the balances sheet",
+  },
+  "invoices.deductionNamePlaceholder": { ar: "مثال: سلف", en: "e.g. Advances" },
+  "invoices.deductionDefaultPercentLabel": {
+    ar: "النسبة الافتراضية (اختياري)",
+    en: "Default percent (optional)",
+  },
+  "invoices.deductionPercentHint": {
+    ar: "بتظهر جاهزة في صفحة الرواتب كل شهر وتقدر تغيّرها هناك. لو فاضية، بيتخصم كل المتبقي.",
+    en: "Pre-filled on the salary page every month, where it can be changed. Blank = deduct everything still owed.",
+  },
+  "invoices.deductionPercentInvalid": {
+    ar: "النسبة لازم تكون رقم من 0 لـ 100",
+    en: "The percent must be a number from 0 to 100",
+  },
+  "invoices.deductionListDesc": {
+    ar: "خصم من خصومات الشركة",
+    en: "Company deduction",
+  },
+  "invoices.deductionListSaved": { ar: "تم الحفظ", en: "Saved" },
+  "invoices.deductionUploadLabel": { ar: "رفع شيت الأرصدة", en: "Upload balances sheet" },
+  "invoices.deductionUploadHint": {
+    ar: 'عمود رقم الإقامة أو الـ ID + عمود المبلغ. "استبدال": الرصيد = الرقم اللي في الشيت. "إضافة": الرقم يتزوّد على الرصيد (سلف جديدة مثلًا). اللي اتخصم في الشهور اللي فاتت بيفضل محسوب.',
+    en: 'An Iqama or ID column + an amount column. "Replace": balance = the sheet\'s number. "Add": the number is added on top (e.g. new advances). Amounts deducted in past months stay counted.',
+  },
+  "invoices.deductionNoAmountColumn": {
+    ar: "مش لاقي عمود أرقام للمبلغ في الشيت",
+    en: "Couldn't find a numeric amount column in the sheet",
+  },
+  "invoices.deductionPickAmountColumn": {
+    ar: "اختار عمود المبلغ",
+    en: "Pick the amount column",
+  },
+  "invoices.deductionBalance": { ar: "الرصيد", en: "Balance" },
+  "invoices.deductionRemaining": { ar: "المتبقي", en: "Remaining" },
+  "invoices.deductionDeleteRowsDesc": {
+    ar: "هيتشالوا من قائمة الخصم دي. لا يمكن التراجع.",
+    en: "They'll be removed from this deduction list. This cannot be undone.",
+  },
+  "invoices.deleteDeductionListTitle": { ar: "حذف الخصم؟", en: "Delete this deduction?" },
+  "invoices.deleteDeductionListDesc": {
+    ar: "هتتمسح القائمة بكل أرصدتها ومش هتتخصم من ملخص الشهر. لا يمكن التراجع.",
+    en: "The list and all its balances will be removed and no longer deducted in the month summary. This cannot be undone.",
+  },
+  "invoices.tabInvoices": { ar: "الفواتير", en: "Invoices" },
+  "invoices.tabDeductions": { ar: "الخصومات", en: "Deductions" },
+  "invoices.tabSalary": { ar: "الرواتب", en: "Salaries" },
+  "invoices.editColumn": { ar: "تعديل العمود", en: "Edit column" },
+  "invoices.negativeOnly": { ar: "السالب فقط", en: "Negative only" },
+  "invoices.netSalaryLabel": { ar: "صافي الراتب", en: "Net salary" },
+  "invoices.deductionModeReplace": { ar: "استبدال الرصيد", en: "Replace balance" },
+  "invoices.deductionModeAdd": { ar: "إضافة على الرصيد", en: "Add to balance" },
+  "invoices.deductionDeductedTotal": { ar: "إجمالي المخصوم", en: "Deducted so far" },
+  "invoices.deductionMonthsHint": {
+    ar: "كل شهر اتطبق فيه الخصم ده ليه عمود بالمبلغ اللي اتخصم. المبالغ بتتحدد وتتعدل من صفحة الرواتب للشهر نفسه.",
+    en: "Each month this deduction was applied in has its own column with the amount taken. Amounts are set and edited on that month's salary page.",
+  },
+  "invoices.monthDeductionsTitle": { ar: "خصومات الشهر ده", en: "This month's deductions" },
+  "invoices.monthDeductionsDesc": {
+    ar: "اختار تخصم أنهي خصم الشهر ده. النسبة من المتبقي على كل مندوب، ولو فاضية بيتخصم كل المتبقي. وتقدر تعدّل مبلغ أي مندوب بإيدك في الجدول.",
+    en: "Choose which deductions to take this month. The percent is of what each rider still owes (blank = all of it). Any rider's amount can be edited by hand in the table.",
+  },
+  "invoices.deductionApply": { ar: "خصم الشهر ده", en: "Deduct this month" },
+  "invoices.deductionReapply": { ar: "إعادة الحساب", en: "Recalculate" },
+  "invoices.deductionRemoveFromMonth": { ar: "إلغاء من الشهر", en: "Remove from month" },
+  "invoices.deductionAppliedBadge": { ar: "مطبّق", en: "Applied" },
+  "invoices.deductionAllPlaceholder": { ar: "الكل", en: "All" },
+  "invoices.deductionAppliedToast": { ar: "تم تطبيق الخصم", en: "Deduction applied" },
+  "invoices.deductionRemainingShort": { ar: "المتبقي", en: "Left" },
+  "invoices.invoicesPageDesc": {
+    ar: "فواتير المنصات للشهر — كل فاتورة بشيتاتها وأعمدتها، والإضافات والخصومات اللي عليها.",
+    en: "The month's platform invoices — each with its sheets, columns, additions and deductions.",
+  },
+  "invoices.salaryPageDesc": {
+    ar: "راتب كل مندوب في الشهر: صافي كل الفواتير، ناقص الخصومات اللي تختار تطبقها الشهر ده.",
+    en: "Each rider's salary for the month: every invoice's net, minus the deductions you apply this month.",
+  },
+  "invoices.riderCountShort": { ar: "عدد المناديب", en: "Riders" },
+  "invoices.fixedBadge": { ar: "ثابت", en: "Built-in" },
+  "invoices.deductionCarried": { ar: "مرحّل من الرواتب", en: "Carried from salaries" },
+  "invoices.carriedShort": { ar: "مرحّل", en: "carried" },
+  "invoices.debtCarryHint": {
+    ar: 'أي مندوب راتبه طلع بالسالب في صفحة الرواتب، المبلغ بيتسجل هنا لوحده كمديونية في عمود "مرحّل من الرواتب" عشان يتخصم منه بعد كده.',
+    en: 'Any rider whose salary comes out negative on the salary page has the shortfall recorded here automatically ("Carried from salaries"), to be deducted later.',
+  },
+  "invoices.negativeCarryNotice": {
+    ar: 'والراتب السالب بيتسجل لوحده كمديونية على المندوب في "مديونيات سابقة".',
+    en: 'A negative salary is recorded automatically as a debt under "Previous debts".',
+  },
+  "invoices.recordedAsDebt": { ar: "اتسجل مديونية", en: "Recorded as debt" },
+  "invoices.carryoverSyncFailed": {
+    ar: "فشل تسجيل الرواتب السالبة كمديونية",
+    en: "Failed to record negative salaries as debts",
+  },
+  "invoices.addForRiderButton": { ar: "تسجيل لمندوب", en: "Record for a rider" },
+  "invoices.addForRiderTitle": { ar: "تسجيل مبلغ لمندوب", en: "Record an amount for a rider" },
+  "invoices.addForRiderRider": { ar: "المندوب", en: "Rider" },
+  "invoices.addForRiderChange": { ar: "تغيير", en: "Change" },
+  "invoices.addForRiderAmount": { ar: "المبلغ", en: "Amount" },
+  "invoices.addForRiderHint": {
+    ar: "بيتزوّد على رصيد المندوب لو عليه حاجة قبل كده. ولتعديل الرصيد نفسه عدّله من الجدول.",
+    en: "Added on top of anything the rider already owes. To change the balance itself, edit it in the table.",
+  },
+  "invoices.addForRiderPickFirst": { ar: "اختار المندوب الأول", en: "Pick a rider first" },
+  "invoices.reportTitle": { ar: "تقرير الخصومات", en: "Deductions report" },
+  "invoices.reportDesc": {
+    ar: "كل مندوب: اتخصم منه كام من السلف والمديونيات وكل خصم، في أنهي شهر، وفاضل عليه كام.",
+    en: "Per rider: how much was taken for advances, debts and every other deduction, in which month, and what's still owed.",
+  },
+  "invoices.reportClickHint": {
+    ar: "اضغط على أي مندوب عشان تشوف التفاصيل شهر بشهر.",
+    en: "Click a rider to see the month-by-month details.",
+  },
+  "invoices.reportOwingOnly": { ar: "اللي عليهم مبالغ بس", en: "Still owing only" },
+  "invoices.reportTakenShort": { ar: "اتخصم", en: "taken" },
+  "invoices.reportMonth": { ar: "الشهر", en: "Month" },
+  "invoices.reportDeductedInMonth": { ar: "اتخصم", en: "Deducted" },
+  "invoices.reportDeductionName": { ar: "الخصم", en: "Deduction" },
+  "invoices.reportDetailSheet": { ar: "التفاصيل الشهرية", en: "Monthly details" },
+  "invoices.reportNothingDeducted": {
+    ar: "لسه ما اتخصمش منه حاجة.",
+    en: "Nothing deducted yet.",
+  },
+  "invoices.roleIgnore": { ar: "تجاهل", en: "Ignore" },
+  "invoices.roleAddition": { ar: "إضافة", en: "Addition" },
+  "invoices.roleDeduction": { ar: "خصم", en: "Deduction" },
+  "invoices.toastRoleUpdateFailed": {
+    ar: "فشل تحديث نوع العمود",
+    en: "Failed to update the column",
+  },
+  "invoices.rowsTitle": { ar: "المناديب", en: "Riders" },
+  "invoices.unmatchedLabel": { ar: "غير معروف", en: "Unmatched" },
+  "invoices.manualAdjustmentLabel": { ar: "تعديل يدوي", en: "Manual adjustment" },
+  "invoices.manualNotePlaceholder": { ar: "ملاحظة (اختياري)", en: "Note (optional)" },
+  "invoices.totalLabel": { ar: "الإجمالي", en: "Total" },
+  "invoices.toastManualSaveFailed": {
+    ar: "فشل حفظ التعديل اليدوي",
+    en: "Failed to save the manual adjustment",
+  },
+  "invoices.noColumnsYet": {
+    ar: "ارفع أول شيت لإضافة الأعمدة",
+    en: "Upload the first sheet to add columns",
+  },
+  "invoices.noRowsYet": { ar: "لا يوجد مناديب بعد", en: "No riders yet" },
+  "invoices.noSheetsYet": { ar: "لم يتم رفع أي شيت بعد", en: "No sheets uploaded yet" },
+  "invoices.viewOnlyNotice": {
+    ar: "صلاحيتك على الفواتير للعرض فقط",
+    en: "Your invoices access is view-only",
+  },
   "photo.zoomTooltip": { ar: "اضغط لتكبير الصورة", en: "Click to enlarge photo" },
   "photo.rotateLeftButton": { ar: "تدوير لليسار", en: "Rotate left" },
   "photo.rotateRightButton": { ar: "تدوير لليمين", en: "Rotate right" },
@@ -164,6 +469,14 @@ const dict = {
     en: "The photo must be JPG or PNG",
   },
   "rider.renewableDocsTitle": { ar: "الإقامة ورخصة القيادة", en: "Iqama & driving license" },
+  "rider.renewableDocsHint": {
+    ar: "ارفع صورة الإقامة ورخصة القيادة وحدّث تاريخ الانتهاء بنفسك عشان تكون بياناتك صحيحة عندنا.",
+    en: "Upload your iqama and driving license photos and set their expiry dates yourself, so your data stays accurate with us.",
+  },
+  "rider.renewableDocsPasswordHint": {
+    ar: "ولا تنسَ عمل كلمة مرور لحسابك لحماية بياناتك.",
+    en: "And don't forget to set a password for your account to protect your data.",
+  },
   "rider.docUpdateButton": { ar: "تحديث", en: "Update" },
   "rider.docViewCurrent": { ar: "عرض الملف الحالي", en: "View current file" },
   "rider.docViewFailed": { ar: "تعذر فتح الملف", en: "Failed to open the file" },
@@ -207,6 +520,11 @@ const dict = {
   "admin.navReports": { ar: "التقارير", en: "Reports" },
   "admin.navReportsDaily": { ar: "تقرير يومي", en: "Daily report" },
   "admin.navReportsMonthly": { ar: "تقرير شهري", en: "Monthly report" },
+  "admin.navInvoices": { ar: "الحسابات", en: "Accounts" },
+  "admin.navAccountsInvoices": { ar: "الفواتير", en: "Invoices" },
+  "admin.navAccountsDeductions": { ar: "الخصومات", en: "Deductions" },
+  "admin.navAccountsSalaries": { ar: "الرواتب", en: "Salaries" },
+  "admin.navAccountsReport": { ar: "تقرير الخصومات", en: "Deductions report" },
   "admin.navDocuments": { ar: "المستندات", en: "Documents" },
   "admin.navOperatingCards": { ar: "كروت التشغيل", en: "Operating cards" },
   "admin.navExpiryAlerts": { ar: "تنبيهات انتهاء المستندات", en: "Expiry alerts" },
@@ -338,6 +656,12 @@ const dict = {
   "admin.dashboardMetricValue": { ar: "القيمة", en: "Value" },
   "admin.dashboardChangeColumn": { ar: "التغيّر", en: "Change" },
   "admin.dashboardDownloadPdf": { ar: "تنزيل PDF", en: "Download PDF" },
+  "admin.dashboardEditReportButton": { ar: "تعديل", en: "Edit" },
+  "admin.dashboardReportUpdated": { ar: "تم تحديث التقرير", en: "Report updated" },
+  "admin.dashboardReportUpdateFailed": {
+    ar: "تعذر تحديث التقرير",
+    en: "Failed to update the report",
+  },
   "admin.notificationsTitle": { ar: "الإشعارات", en: "Notifications" },
   "admin.notificationsEmpty": { ar: "لا توجد إشعارات حتى الآن", en: "No notifications yet" },
   "admin.expiryAlertsTitle": {
@@ -662,6 +986,16 @@ const dict = {
   "admin.cancel": { ar: "إلغاء", en: "Cancel" },
   "admin.delete": { ar: "حذف", en: "Delete" },
   "admin.toastSelectFile": { ar: "اختر ملف Excel", en: "Choose an Excel file" },
+  "admin.photoSheetHint": {
+    ar: 'لو الشيت فيه عمود لينكات صور المناديب، النظام بيحوّلها لصور تظهر في يومها لما تبحث عن المندوب في الداشبورد. ينفع ترفع شيت الصور لوحده بطريقة "دمج" مع تقرير اليوم.',
+    en: 'If the sheet has a column of rider photo links, they become photos shown on that day when you look the rider up on the dashboard. A photos-only sheet can be uploaded on its own with "merge".',
+  },
+  "admin.toastPhotosSaveFailed": {
+    ar: "التقرير اترفع، بس فشل حفظ الصور",
+    en: "The report was uploaded, but saving the photos failed",
+  },
+  "admin.dailyPhotoColumn": { ar: "الصورة", en: "Photo" },
+  "admin.dailyPhotoOpenOriginal": { ar: "فتح الصورة الأصلية", en: "Open the original image" },
   "admin.toastNoIqamaColumn": {
     ar: "لم يتم العثور على عمود رقم الإقامة في الملف. تأكد من وجود عمود مثل: رقم الإقامة / Iqama / ID",
     en: "No Iqama number column found in the file. Make sure a column like Iqama / ID exists.",
@@ -1474,6 +1808,19 @@ const dict = {
   },
   "users.reportsAccessLabel": { ar: "صلاحية صفحة التقارير", en: "Reports page permission" },
   "users.reportsAccessFullLabel": { ar: "رفع التقارير وإدارتها", en: "Upload & manage reports" },
+  "users.invoicesAccessFullLabel": {
+    ar: "رفع الفواتير وإدارتها",
+    en: "Upload & manage invoices",
+  },
+  "users.deductionsAccessFullLabel": {
+    ar: "رفع الأرصدة وتعديلها",
+    en: "Upload & edit balances",
+  },
+  "users.salariesAccessFullLabel": {
+    ar: "تطبيق الخصومات وتعديل الرواتب",
+    en: "Apply deductions & edit salaries",
+  },
+  "users.accessManageShort": { ar: "إدارة", en: "Manage" },
   "users.documentsAccessLabel": {
     ar: "صلاحية صفحة المستندات",
     en: "Documents page permission",
@@ -1648,6 +1995,7 @@ const dict = {
   "menu.greeting": { ar: "مرحبًا،", en: "Hello," },
   "menu.tooltip": { ar: "الحساب واللغة والخروج", en: "Account, language and sign out" },
   "menu.language": { ar: "اللغة", en: "Language" },
+  "menu.calendar": { ar: "التقويم", en: "Calendar" },
   "theme.toggleTooltip": { ar: "الوضع الداكن / الفاتح", en: "Dark / light mode" },
   "theme.switchToDark": { ar: "التبديل للوضع الداكن", en: "Switch to dark mode" },
   "theme.switchToLight": { ar: "التبديل للوضع الفاتح", en: "Switch to light mode" },
@@ -1804,16 +2152,23 @@ interface LanguageContextValue {
   dir: "rtl" | "ltr";
   setLang: (lang: Lang) => void;
   t: (key: TranslationKey) => string;
+  // Display calendar for every rendered date (Gregorian by default) — kept
+  // here so switching it re-renders every page that already re-renders on a
+  // language switch, with no separate provider to thread through.
+  calendar: CalendarType;
+  setCalendar: (calendar: CalendarType) => void;
 }
 
 const LanguageContext = createContext<LanguageContextValue | null>(null);
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>("ar");
+  const [calendar, setCalendarState] = useState<CalendarType>("gregorian");
 
   useEffect(() => {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (stored === "ar" || stored === "en") setLangState(stored);
+    setCalendarState(loadStoredDisplayCalendar());
   }, []);
 
   useEffect(() => {
@@ -1826,10 +2181,17 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(STORAGE_KEY, next);
   };
 
+  const setCalendar = (next: CalendarType) => {
+    storeDisplayCalendar(next);
+    setCalendarState(next);
+  };
+
   const t = (key: TranslationKey) => dict[key][lang];
 
   return (
-    <LanguageContext.Provider value={{ lang, dir: lang === "ar" ? "rtl" : "ltr", setLang, t }}>
+    <LanguageContext.Provider
+      value={{ lang, dir: lang === "ar" ? "rtl" : "ltr", setLang, t, calendar, setCalendar }}
+    >
       {children}
     </LanguageContext.Provider>
   );
