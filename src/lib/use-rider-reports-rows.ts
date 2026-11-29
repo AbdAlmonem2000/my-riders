@@ -146,22 +146,34 @@ async function fetchReportsRows(reportIds: string[]): Promise<Map<string, RiderR
 }
 
 export function useRiderReportsRows(currentReportIds: string[], previousReportIds: string[]) {
-  const allNeededReportIds = useMemo(
-    () => [...new Set([...currentReportIds, ...previousReportIds])],
-    [currentReportIds, previousReportIds],
-  );
-  const rowsQueries = useQueries({
-    queries: allNeededReportIds.map((reportId) => ({
-      queryKey: ["rider-reports-rows", reportId],
-      staleTime: ROWS_STALE_MS,
-      queryFn: () => loadReportRows(reportId),
-    })),
+  const uniqueCurrentIds = useMemo(() => [...new Set(currentReportIds)], [currentReportIds]);
+  // The comparison period is only needed for the "vs previous" deltas, which
+  // already show "…" while it loads — so it waits until the current period
+  // has arrived instead of competing with it (that alone roughly halved how
+  // long the dashboard took to show anything).
+  const previousOnlyIds = useMemo(() => {
+    const current = new Set(uniqueCurrentIds);
+    return [...new Set(previousReportIds)].filter((id) => !current.has(id));
+  }, [uniqueCurrentIds, previousReportIds]);
+
+  const toQuery = (reportId: string, enabled: boolean) => ({
+    queryKey: ["rider-reports-rows", reportId],
+    staleTime: ROWS_STALE_MS,
+    enabled,
+    queryFn: () => loadReportRows(reportId),
   });
+  const currentQueries = useQueries({ queries: uniqueCurrentIds.map((id) => toQuery(id, true)) });
+  const currentSettled = currentQueries.every((q) => !q.isPending);
+  const previousQueries = useQueries({
+    queries: previousOnlyIds.map((id) => toQuery(id, currentSettled)),
+  });
+
   const rowsQueryByReportId = useMemo(() => {
-    const map = new Map<string, (typeof rowsQueries)[number]>();
-    allNeededReportIds.forEach((id, i) => map.set(id, rowsQueries[i]));
+    const map = new Map<string, (typeof currentQueries)[number]>();
+    uniqueCurrentIds.forEach((id, i) => map.set(id, currentQueries[i]));
+    previousOnlyIds.forEach((id, i) => map.set(id, previousQueries[i]));
     return map;
-  }, [allNeededReportIds, rowsQueries]);
+  }, [uniqueCurrentIds, currentQueries, previousOnlyIds, previousQueries]);
 
   const currentRowsQuery = useMemo(() => {
     const qs = currentReportIds.map((id) => rowsQueryByReportId.get(id));
@@ -175,7 +187,9 @@ export function useRiderReportsRows(currentReportIds: string[], previousReportId
     const qs = previousReportIds.map((id) => rowsQueryByReportId.get(id));
     return {
       data: qs.flatMap((q) => q?.data ?? []),
-      isLoading: qs.some((q) => q?.isLoading),
+      // isPending, not isLoading: a query still waiting for the current
+      // period isn't fetching yet, but its data isn't there either.
+      isLoading: qs.some((q) => q?.isPending),
     };
   }, [previousReportIds, rowsQueryByReportId]);
 
