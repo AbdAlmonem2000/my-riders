@@ -1691,20 +1691,20 @@ const dict = {
     en: "Commercial register, tax certificate, or any other official document — each with its own expiry date",
   },
   "companyProfile.riderColumnsCardTitle": {
-    ar: "الأعمدة الظاهرة للمندوب",
-    en: "Columns visible to riders",
+    ar: "الأعمدة المخفية عن المندوب",
+    en: "Columns hidden from riders",
   },
   "companyProfile.riderColumnsTitle": {
     ar: "التحكم في بيانات التقرير اللي يشوفها المندوب",
     en: "Control which report data riders see",
   },
   "companyProfile.riderColumnsDesc": {
-    ar: "لو فعّلت القيد ده، المندوب هيشوف بس الأعمدة اللي تحددها هنا لما يدخل برقم إقامته أو الـ ID — مش كل بيانات التقرير.",
-    en: "Turn this on and a rider only sees the columns you pick here when they look themselves up — not every column in the report.",
+    ar: "علّم الأعمدة اللي مش عايز المندوب يشوفها لما يدخل برقم إقامته أو الـ ID — كل باقي أعمدة التقرير بتظهر له عادي، وأي عمود جديد يترفع بعد كده بيظهر تلقائيًا.",
+    en: "Tick the columns a rider should NOT see when they look themselves up — every other report column shows as usual, and any column added later shows automatically.",
   },
   "companyProfile.riderColumnsRestrictLabel": {
-    ar: "قيّد الأعمدة الظاهرة للمندوب",
-    en: "Restrict which columns riders see",
+    ar: "إخفاء أعمدة عن المندوب",
+    en: "Hide some columns from riders",
   },
   "companyProfile.riderColumnsEmpty": {
     ar: "مفيش بيانات تقارير شهرية مرفوعة لسه عشان تختار أعمدتها",

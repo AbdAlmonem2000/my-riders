@@ -274,17 +274,18 @@ export const updateCompanyRegistration = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-// Which report columns a rider is allowed to see on their own lookup page
-// — null/empty means no restriction (every column shows, same as before
-// this existed). Unlike the plan toggles below, the company's own admin
-// sets this themselves, from the new Company Profile section.
+// Which report columns are HIDDEN from a rider on their own lookup page —
+// null/empty means no restriction (every column shows). Stored as
+// { hidden: [...] } (see lib/rider-columns-setting.ts, which also still
+// reads the older whitelist format). Unlike the plan toggles below, the
+// company's own admin sets this themselves, from Company Profile.
 export const updateRiderVisibleColumns = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) =>
     z
       .object({
         id: z.string().uuid(),
-        columns: z.array(z.string()).nullable(),
+        hiddenColumns: z.array(z.string()).nullable(),
       })
       .parse(d),
   )
@@ -293,7 +294,10 @@ export const updateRiderVisibleColumns = createServerFn({ method: "POST" })
     const { data: updated, error } = await context.supabase
       .from("companies")
       .update({
-        rider_visible_columns: data.columns && data.columns.length > 0 ? data.columns : null,
+        rider_visible_columns:
+          data.hiddenColumns && data.hiddenColumns.length > 0
+            ? { hidden: data.hiddenColumns }
+            : null,
       })
       .eq("id", data.id)
       .select("id");

@@ -50,6 +50,7 @@ import { UserMenu } from "@/components/user-menu";
 import { useRiderPush } from "@/lib/push-client";
 import { formatDate, formatDateTime } from "@/lib/date-format";
 import { monthLabel } from "@/lib/month-label";
+import { riderColumnFilter } from "@/lib/rider-columns-setting";
 import { isNumericLike, metricNumber } from "@/lib/rider-metrics";
 import { errText } from "@/lib/error-text";
 import { requestRiderPhotoUpload, confirmRiderPhotoUpload } from "@/lib/rider-photo.functions";
@@ -89,7 +90,9 @@ interface RiderMatch {
   company_logo_url: string | null;
   // null/empty = no restriction, show every column — set from the new
   // "report columns visible to riders" section in Company Profile.
-  company_rider_visible_columns: string[] | null;
+  // See lib/rider-columns-setting.ts — the columns hidden from the rider
+  // (or, in the older format, the only columns shown).
+  company_rider_visible_columns: unknown;
 }
 
 interface RiderNotification {
@@ -1385,29 +1388,26 @@ function ReportView({
   t,
 }: {
   data: RiderReportView;
-  // The company's chosen whitelist (from Company Profile) — null/empty
-  // means no restriction, show every column, same as before this existed.
-  visibleColumns: string[] | null;
+  // The company's setting from Company Profile — the columns hidden from
+  // riders (see lib/rider-columns-setting.ts); null means show everything.
+  visibleColumns: unknown;
   lang: Lang;
   t: (key: TranslationKey) => string;
 }) {
-  const allowed = useMemo(
-    () => (visibleColumns && visibleColumns.length > 0 ? new Set(visibleColumns) : null),
-    [visibleColumns],
-  );
+  const isShown = useMemo(() => riderColumnFilter(visibleColumns), [visibleColumns]);
   const rowData = useMemo(() => {
-    if (!allowed) return data.data;
+    if (!isShown) return data.data;
     const filtered: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(data.data)) {
-      if (allowed.has(k)) filtered[k] = v;
+      if (isShown(k)) filtered[k] = v;
     }
     return filtered;
-  }, [data.data, allowed]);
+  }, [data.data, isShown]);
   const columns = useMemo(() => {
     const cols =
       Array.isArray(data.columns) && data.columns.length > 0 ? data.columns : Object.keys(rowData);
-    return allowed ? cols.filter((c) => allowed.has(c)) : cols;
-  }, [data.columns, rowData, allowed]);
+    return isShown ? cols.filter((c) => isShown(c)) : cols;
+  }, [data.columns, rowData, isShown]);
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-2 space-y-6 duration-500">

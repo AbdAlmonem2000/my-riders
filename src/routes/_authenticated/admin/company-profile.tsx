@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   BellRing,
@@ -69,6 +69,7 @@ import { formatDate } from "@/lib/date-format";
 import { errText } from "@/lib/error-text";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
 import { fetchAllRows } from "@/lib/supabase-paginate";
+import { parseRiderColumnsSetting } from "@/lib/rider-columns-setting";
 
 export const Route = createFileRoute("/_authenticated/admin/company-profile")({
   component: AdminCompanyProfile,
@@ -463,21 +464,25 @@ function RegistrationSection({
 // list comes from the company's own uploaded monthly reports (rider_reports
 // is RLS-scoped to this company already, same as every other page reading
 // it directly), not a fixed schema — a company can call its columns
-// anything. Restricting is opt-in: off means "show everything", exactly the
-// behavior every company already had before this existed.
+// anything. The admin ticks the columns to HIDE; everything else (including
+// any column a later report adds) shows. Off means "show everything".
 function RiderVisibleColumnsSection({
   companyId,
   currentColumns,
   t,
 }: {
   companyId: string;
-  currentColumns: string[] | null;
+  currentColumns: unknown;
   t: (key: TranslationKey) => string;
 }) {
   const queryClient = useQueryClient();
   const updateFn = useServerFn(updateRiderVisibleColumns);
-  const [restrict, setRestrict] = useState(!!currentColumns && currentColumns.length > 0);
-  const [selected, setSelected] = useState<Set<string>>(new Set(currentColumns ?? []));
+  const currentSetting = useMemo(() => parseRiderColumnsSetting(currentColumns), [currentColumns]);
+  const [restrict, setRestrict] = useState(!!currentSetting);
+  // The columns ticked here are the ones HIDDEN from riders.
+  const [selected, setSelected] = useState<Set<string>>(
+    new Set(currentSetting?.mode === "hide" ? currentSetting.hidden : []),
+  );
   const [saving, setSaving] = useState(false);
 
   const availableColumnsQuery = useQuery({
@@ -536,7 +541,9 @@ function RiderVisibleColumnsSection({
   const submit = async () => {
     setSaving(true);
     try {
-      await updateFn({ data: { id: companyId, columns: restrict ? [...selected] : null } });
+      await updateFn({
+        data: { id: companyId, hiddenColumns: restrict ? [...selected] : null },
+      });
       toast.success(t("admin.save"));
       queryClient.invalidateQueries({ queryKey: ["company-profile", companyId] });
     } catch (err) {
@@ -546,7 +553,18 @@ function RiderVisibleColumnsSection({
     }
   };
 
-  const columns = availableColumnsQuery.data ?? [];
+  const columns = useMemo(() => availableColumnsQuery.data ?? [], [availableColumnsQuery.data]);
+
+  // An older whitelist ("only these show") is converted once the company's
+  // columns are known: everything NOT on it becomes the hidden set, so
+  // what riders see doesn't change until the admin edits and saves.
+  const [legacyConverted, setLegacyConverted] = useState(false);
+  useEffect(() => {
+    if (legacyConverted || currentSetting?.mode !== "show" || columns.length === 0) return;
+    const visible = new Set(currentSetting.visible);
+    setSelected(new Set(columns.filter((c) => !visible.has(c))));
+    setLegacyConverted(true);
+  }, [columns, currentSetting, legacyConverted]);
 
   return (
     <div className="space-y-2">
@@ -1235,7 +1253,7 @@ function AdminCompanyProfile() {
           <CardContent>
             <RiderVisibleColumnsSection
               companyId={companyId}
-              currentColumns={(companyQuery.data?.rider_visible_columns as string[] | null) ?? null}
+              currentColumns={companyQuery.data?.rider_visible_columns ?? null}
               t={t}
             />
           </CardContent>
