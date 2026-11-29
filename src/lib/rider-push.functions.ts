@@ -97,6 +97,9 @@ export const dispatchRiderPush = createServerFn({ method: "POST" })
         .eq("company_id", companyId)
         .maybeSingle();
       if (!row) throw new Error("التقرير غير موجود");
+      // Only the monthly report notifies riders — daily uploads (now pushed
+      // automatically every day) stay silent.
+      if (row.day !== null) return { sent: 0, after: null };
       const monthLabel = `${MONTHS_AR[row.month - 1] ?? row.month} ${row.year}`;
       const dateLabel = row.day ? `${row.day} ${monthLabel}` : monthLabel;
       content = {

@@ -30,6 +30,121 @@ export type RiderReportRow = {
 // report_id at all.
 const ROWS_STALE_MS = 5 * 60 * 1000;
 
+// ---------------------------------------------------------------------------
+// Batched loading.
+//
+// Each report_id still gets its own cache entry, but the ids requested in the
+// same tick are fetched together a few reports per request — a month on the
+// daily dashboard used to fire ~60 requests at once, which queued up on the
+// database. And instead of downloading each row's `columns` array (the same
+// ~50 column names repeated on every rider's row — ~40% of the payload), the
+// column order is rebuilt from the report's sheets (report_sheets.headers, in
+// upload order): a row's stored `columns` is exactly the union of the headers
+// of the sheets that carried that rider, i.e. that union order restricted to
+// the keys present in the row's data. Reports with no sheet records (older
+// uploads, or an account that can't read report_sheets) keep fetching the
+// stored `columns` as before.
+const REPORTS_PER_REQUEST = 3;
+
+type Pending = {
+  reportId: string;
+  resolve: (rows: RiderReportRow[]) => void;
+  reject: (err: unknown) => void;
+};
+let queue: Pending[] = [];
+let scheduled = false;
+
+function loadReportRows(reportId: string): Promise<RiderReportRow[]> {
+  return new Promise((resolve, reject) => {
+    queue.push({ reportId, resolve, reject });
+    if (!scheduled) {
+      scheduled = true;
+      // Let every useQueries entry of this render enqueue first.
+      setTimeout(flushQueue, 0);
+    }
+  });
+}
+
+function flushQueue() {
+  const batch = queue;
+  queue = [];
+  scheduled = false;
+  const ids = [...new Set(batch.map((p) => p.reportId))];
+  for (let i = 0; i < ids.length; i += REPORTS_PER_REQUEST) {
+    const chunk = ids.slice(i, i + REPORTS_PER_REQUEST);
+    const waiting = batch.filter((p) => chunk.includes(p.reportId));
+    fetchReportsRows(chunk).then(
+      (byId) => waiting.forEach((p) => p.resolve(byId.get(p.reportId) ?? [])),
+      (err) => waiting.forEach((p) => p.reject(err)),
+    );
+  }
+}
+
+async function fetchColumnOrders(reportIds: string[]): Promise<Map<string, string[]>> {
+  const { data, error } = await supabase
+    .from("report_sheets")
+    .select("report_id, headers, created_at")
+    .in("report_id", reportIds)
+    .order("created_at", { ascending: true });
+  // Not being able to read sheets just means falling back to stored columns.
+  if (error) return new Map();
+  const orders = new Map<string, string[]>();
+  for (const s of data ?? []) {
+    const order = orders.get(s.report_id) ?? [];
+    const seen = new Set(order);
+    for (const h of Array.isArray(s.headers) ? (s.headers as unknown[]).map(String) : []) {
+      if (!seen.has(h)) {
+        seen.add(h);
+        order.push(h);
+      }
+    }
+    orders.set(s.report_id, order);
+  }
+  return orders;
+}
+
+async function fetchReportsRows(reportIds: string[]): Promise<Map<string, RiderReportRow[]>> {
+  const orders = await fetchColumnOrders(reportIds);
+  const withSheets = reportIds.filter((id) => (orders.get(id)?.length ?? 0) > 0);
+  const withoutSheets = reportIds.filter((id) => !withSheets.includes(id));
+
+  const [lightRows, fullRows] = await Promise.all([
+    withSheets.length === 0
+      ? Promise.resolve([] as { rider_id: string; report_id: string; data: unknown }[])
+      : fetchAllRows<{ rider_id: string; report_id: string; data: unknown }>(({ from, to }) =>
+          supabase
+            .from("rider_reports")
+            .select("rider_id, report_id, data")
+            .in("report_id", withSheets)
+            .order("id", { ascending: true })
+            .range(from, to),
+        ),
+    withoutSheets.length === 0
+      ? Promise.resolve([] as RiderReportRow[])
+      : fetchAllRows<RiderReportRow>(({ from, to }) =>
+          supabase
+            .from("rider_reports")
+            .select("rider_id, report_id, data, columns")
+            .in("report_id", withoutSheets)
+            .order("id", { ascending: true })
+            .range(from, to),
+        ),
+  ]);
+
+  const byId = new Map<string, RiderReportRow[]>(reportIds.map((id) => [id, []]));
+  for (const r of lightRows) {
+    const order = orders.get(r.report_id) ?? [];
+    const data = (r.data ?? {}) as Record<string, unknown>;
+    const has = (k: string) => Object.prototype.hasOwnProperty.call(data, k);
+    const columns = order.filter(has);
+    const listed = new Set(columns);
+    for (const k of Object.keys(data)) if (!listed.has(k)) columns.push(k);
+    byId.get(r.report_id)!.push({ ...r, columns });
+  }
+  for (const r of fullRows) byId.get(r.report_id)!.push(r);
+  return byId;
+}
+
 export function useRiderReportsRows(currentReportIds: string[], previousReportIds: string[]) {
   const allNeededReportIds = useMemo(
     () => [...new Set([...currentReportIds, ...previousReportIds])],
@@ -39,15 +154,7 @@ export function useRiderReportsRows(currentReportIds: string[], previousReportId
     queries: allNeededReportIds.map((reportId) => ({
       queryKey: ["rider-reports-rows", reportId],
       staleTime: ROWS_STALE_MS,
-      queryFn: () =>
-        fetchAllRows<RiderReportRow>(({ from, to }) =>
-          supabase
-            .from("rider_reports")
-            .select("rider_id, report_id, data, columns")
-            .eq("report_id", reportId)
-            .order("id", { ascending: true })
-            .range(from, to),
-        ),
+      queryFn: () => loadReportRows(reportId),
     })),
   });
   const rowsQueryByReportId = useMemo(() => {

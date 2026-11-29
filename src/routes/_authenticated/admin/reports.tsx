@@ -80,7 +80,6 @@ import { monthLabel, reportDateLabel } from "@/lib/month-label";
 import { errText } from "@/lib/error-text";
 import { formatDate, formatDateTime } from "@/lib/date-format";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
-import { usePushDispatch } from "@/lib/push-client";
 import { fetchAllRows } from "@/lib/supabase-paginate";
 
 export const Route = createFileRoute("/_authenticated/admin/reports")({
@@ -320,7 +319,6 @@ function AdminReports() {
   const isAdminFn = useServerFn(checkIsAdmin);
   const uploadFn = useServerFn(uploadReport);
   const uploadPhotosFn = useServerFn(uploadRiderDailyPhotos);
-  const dispatchPush = usePushDispatch();
   const deleteFn = useServerFn(deleteReport);
   const deleteSheetFn = useServerFn(deleteReportSheet);
 
@@ -561,7 +559,7 @@ function AdminReports() {
           note: note.trim() || null,
         },
       });
-      dispatchPush({ source: "report", id: res.reportId, updated: res.merged });
+      // Daily reports never notify riders — only the monthly report does.
       toast.success(
         lang === "ar"
           ? res.merged
