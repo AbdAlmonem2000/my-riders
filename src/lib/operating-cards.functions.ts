@@ -897,7 +897,7 @@ export const addRiderToOperatingCard = createServerFn({ method: "POST" })
     let stock: StockRow | null = null;
     if (!groupRow || groupRow.length === 0) {
       const { data: stockRow } = await stockTable(supabaseAdmin)
-        .select(STOCK_COLUMNS)
+        .select(await stockColumns(supabaseAdmin))
         .eq("company_id", companyId)
         .eq("card_number", data.cardNumber)
         .maybeSingle();
@@ -1064,6 +1064,25 @@ interface StockRow {
 const STOCK_COLUMNS =
   "id, card_number, label, plate_number, expiry_date, storage_path, file_name, created_at";
 
+// Whether the card type column is there yet (it's added by a later
+// migration than the table itself). Checked once, then remembered briefly so
+// the page picks it up soon after the migration runs.
+let stockHasLabel: { value: boolean; at: number } | null = null;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function stockLabelColumnExists(supabaseAdmin: any): Promise<boolean> {
+  if (stockHasLabel && Date.now() - stockHasLabel.at < 60_000) return stockHasLabel.value;
+  const { error } = await supabaseAdmin.from("operating_card_stock").select("label").limit(1);
+  const value = !error || error.code !== "42703";
+  stockHasLabel = { value, at: Date.now() };
+  return value;
+}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function stockColumns(supabaseAdmin: any): Promise<string> {
+  return (await stockLabelColumnExists(supabaseAdmin))
+    ? STOCK_COLUMNS
+    : STOCK_COLUMNS.replace("label, ", "");
+}
+
 // Not in the generated Supabase types yet, so kept untyped in one place.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function stockTable(supabaseAdmin: any): any {
@@ -1153,7 +1172,7 @@ async function absorbStockCards(
 ) {
   if (cardNumbers.length === 0) return;
   const { data: stockRows, error } = await stockTable(supabaseAdmin)
-    .select(STOCK_COLUMNS)
+    .select(await stockColumns(supabaseAdmin))
     .eq("company_id", companyId)
     .in("card_number", cardNumbers);
   if (error || !stockRows) return;
@@ -1181,7 +1200,7 @@ export const listOperatingCardStock = createServerFn({ method: "GET" })
     const { supabase, userId } = context;
     const { companyId, supabaseAdmin } = await resolveStockCompany(supabase, userId, false);
     const { data, error } = await stockTable(supabaseAdmin)
-      .select(STOCK_COLUMNS)
+      .select(await stockColumns(supabaseAdmin))
       .eq("company_id", companyId)
       .order("card_number", { ascending: true });
     // Table not there yet (migration still pending): just no unassigned cards.
@@ -1225,10 +1244,17 @@ export const createOperatingCardStock = createServerFn({ method: "POST" })
 
     await assertCardNumberFree(supabaseAdmin, companyId, data.cardNumber);
 
+    const label = data.label?.trim() || null;
+    const hasLabelColumn = await stockLabelColumnExists(supabaseAdmin);
+    if (label && !hasLabelColumn) {
+      throw new Error(
+        "الأنواع الإضافية في «إضافة كرت» لسه بتتفعل على قاعدة البيانات — استخدم «كرت التشغيل» الأساسي دلوقتي، أو جرّب النوع ده بعد شوية",
+      );
+    }
     const { error } = await stockTable(supabaseAdmin).insert({
       company_id: companyId,
       card_number: data.cardNumber,
-      label: data.label?.trim() || null,
+      ...(hasLabelColumn ? { label } : {}),
       plate_number: data.plateNumber,
       expiry_date: data.expiryDate,
       storage_path: data.storagePath,
@@ -1265,7 +1291,7 @@ export const updateOperatingCardStock = createServerFn({ method: "POST" })
 
     if (!isValidExpiryDate(data.expiryDate)) throw new Error("تاريخ الانتهاء غير صحيح");
     const { data: currentRaw } = await stockTable(supabaseAdmin)
-      .select(STOCK_COLUMNS)
+      .select(await stockColumns(supabaseAdmin))
       .eq("company_id", companyId)
       .eq("card_number", data.cardNumber)
       .maybeSingle();
