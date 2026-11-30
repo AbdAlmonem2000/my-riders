@@ -12,6 +12,7 @@ import {
   Loader2,
   MoreVertical,
   Pencil,
+  Plus,
   Search,
   Trash2,
   Upload,
@@ -25,6 +26,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { StatusBadge } from "@/components/doc-status-badge";
 import { DateInputDMY } from "@/components/date-input-dmy";
 import {
@@ -72,10 +74,16 @@ import { getRiderDocumentDownloadUrl } from "@/lib/documents.functions";
 import {
   addRiderToOperatingCard,
   bulkAssignOperatingCards,
+  createOperatingCardStock,
   deleteOperatingCardGroup,
+  deleteOperatingCardStock,
+  getOperatingCardStockFileUrl,
   listCustomOperatingCardLabels,
+  listOperatingCardStock,
+  mergeOperatingCardLabels,
   removeRiderFromOperatingCard,
   updateOperatingCardGroup,
+  updateOperatingCardStock,
   uploadOperatingCardForm,
   uploadOperatingCardFile,
 } from "@/lib/operating-cards.functions";
@@ -185,6 +193,39 @@ interface CardGroup {
   }[];
 }
 
+// A card registered without any rider on it yet (operating_card_stock).
+interface StockCard {
+  id: string;
+  card_number: string;
+  // null = the main operating card, otherwise the extra card type's name.
+  label: string | null;
+  plate_number: string | null;
+  expiry_date: string | null;
+  storage_path: string | null;
+  file_name: string | null;
+}
+
+// What the page shows as ONE row: everything sharing a card number — the
+// same physical card can be on riders under different document types (the
+// main card slot and an extra "كرت تشغيل ..." document), which used to show
+// as separate rows — or an unassigned card with nobody on it yet.
+interface CardRow {
+  key: string;
+  cardNumber: string;
+  groups: CardGroup[];
+  // The group new riders are added to / whose file represents the card: the
+  // main card slot when there is one.
+  primary: CardGroup | null;
+  stock: StockCard | null;
+  typeLabels: string[];
+  plateNumber: string | null;
+  expiryDate: string | null;
+  status: DocStatus;
+  daysLeft: number | null;
+  hasFile: boolean;
+  riders: (CardGroup["riders"][number] & { target: CardTarget })[];
+}
+
 // The doc_type to pass when opening/downloading `group.fileRiderId`'s file —
 // that rider's own doc_type, not the group's (which, for a custom family, is
 // just whichever member happened to create the group first and may not be
@@ -205,16 +246,17 @@ function docTypeKey(dt: string): TranslationKey {
   return `documents.type.${dt}` as TranslationKey;
 }
 
-// Lets an admin add/replace the whole card group's file, plate number, and
-// expiry date in one action, instead of once per rider sharing the card.
+// Lets an admin add/replace the whole card's file, plate number, and expiry
+// date in one action, instead of once per rider sharing the card — across
+// every document type the card number is on, or on an unassigned card.
 function EditCardGroupDialog({
-  group,
+  row,
   companyId,
   open,
   onOpenChange,
   t,
 }: {
-  group: CardGroup;
+  row: CardRow;
   companyId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -223,12 +265,15 @@ function EditCardGroupDialog({
   const queryClient = useQueryClient();
   const updateMetaFn = useServerFn(updateOperatingCardGroup);
   const uploadFileFn = useServerFn(uploadOperatingCardFile);
-  const [cardNumber, setCardNumber] = useState(group.cardNumber);
-  const [plateNumber, setPlateNumber] = useState(group.plateNumber ?? "");
-  const [expiryDate, setExpiryDate] = useState(group.expiryDate ?? "");
+  const updateStockFn = useServerFn(updateOperatingCardStock);
+  const [cardNumber, setCardNumber] = useState(row.cardNumber);
+  const [plateNumber, setPlateNumber] = useState(row.plateNumber ?? "");
+  const [expiryDate, setExpiryDate] = useState(row.expiryDate ?? "");
   const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const currentFileName =
+    row.stock?.file_name ?? row.groups.find((g) => g.groupFile)?.groupFile?.fileName ?? null;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -242,45 +287,70 @@ function EditCardGroupDialog({
     }
     // A card number can sit unfinished with no expiry (e.g. just assigned
     // via a bulk sheet), but actually uploading its file completes it —
-    // from this point on it needs a real expiry date.
-    if (file && (!expiryDate || !isValidExpiryDate(expiryDate))) {
+    // from this point on it needs a real expiry date. An unassigned card
+    // always has one.
+    if ((file || row.groups.length === 0) && (!expiryDate || !isValidExpiryDate(expiryDate))) {
       return toast.error(t("documents.toastInvalidDate"));
     }
     setSaving(true);
     try {
-      await updateMetaFn({
-        data: {
-          target: groupTarget(group),
-          cardNumber: group.cardNumber,
-          newCardNumber: cardNumber.trim() !== group.cardNumber ? cardNumber.trim() : null,
-          plateNumber: plateNumber.trim() || null,
-          expiryDate: expiryDate || null,
-        },
-      });
+      const savedCardNumber = cardNumber.trim();
+      let path: string | null = null;
       if (file) {
-        // The rename above (if any) already moved every row to the new card
-        // number, so the file upload — which matches rows by card_number —
-        // has to target that same new number, not the one the dialog opened
-        // with.
-        const savedCardNumber = cardNumber.trim();
         const extMatch = /\.[a-zA-Z0-9]+$/.exec(file.name);
         const safeExt = extMatch ? extMatch[0].toLowerCase() : "";
         const safeCard = savedCardNumber.replace(/[^0-9A-Za-z-]/g, "");
-        const path = `${companyId}/cards/${group.docType}-${safeCard}-${Date.now()}${safeExt}`;
+        const kind = row.primary?.docType ?? "stock";
+        path = `${companyId}/cards/${kind}-${safeCard}-${Date.now()}${safeExt}`;
         const { error: upErr } = await supabase.storage
           .from("rider-documents")
           .upload(path, file, { upsert: true });
         if (upErr) throw new Error(upErr.message);
-        await uploadFileFn({
+      }
+
+      if (row.groups.length === 0) {
+        await updateStockFn({
           data: {
-            target: groupTarget(group),
-            cardNumber: savedCardNumber,
-            storagePath: path,
-            fileName: file.name,
+            cardNumber: row.cardNumber,
+            newCardNumber: savedCardNumber !== row.cardNumber ? savedCardNumber : null,
+            plateNumber: plateNumber.trim(),
             expiryDate,
+            storagePath: path,
+            fileName: file?.name ?? null,
           },
         });
       }
+      if (row.primary) {
+        // One call for every type on this number, so a renumber moves the
+        // main card and its extra documents together or not at all.
+        await updateMetaFn({
+          data: {
+            target: groupTarget(row.primary),
+            cardNumber: row.cardNumber,
+            newCardNumber: savedCardNumber !== row.cardNumber ? savedCardNumber : null,
+            plateNumber: plateNumber.trim() || null,
+            expiryDate: expiryDate || null,
+            allTypes: true,
+          },
+        });
+      }
+      for (const group of row.groups) {
+        if (file && path) {
+          // The rename above (if any) already moved every row to the new
+          // card number, so the file upload — which matches rows by
+          // card_number — has to target that same new number.
+          await uploadFileFn({
+            data: {
+              target: groupTarget(group),
+              cardNumber: savedCardNumber,
+              storagePath: path,
+              fileName: file.name,
+              expiryDate,
+            },
+          });
+        }
+      }
+      queryClient.invalidateQueries({ queryKey: ["operating-card-stock"] });
       toast.success(t("operatingCards.toastGroupSaveSuccess"));
       queryClient.invalidateQueries({ queryKey: ["operating-cards-docs"] });
       queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
@@ -299,7 +369,7 @@ function EditCardGroupDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle dir="ltr">{group.cardNumber}</DialogTitle>
+          <DialogTitle dir="ltr">{row.cardNumber}</DialogTitle>
           <DialogDescription>{t("operatingCards.editGroupDesc")}</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="space-y-3">
@@ -334,9 +404,9 @@ function EditCardGroupDialog({
               accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
             />
-            {group.groupFile && !file && (
+            {currentFileName && !file && (
               <p className="truncate text-[11px] text-muted-foreground">
-                {t("operatingCards.currentFileLabel")}: {group.groupFile.fileName}
+                {t("operatingCards.currentFileLabel")}: {currentFileName}
               </p>
             )}
           </div>
@@ -364,7 +434,7 @@ function EditCardFormDialog({
   onOpenChange,
   t,
 }: {
-  group: CardGroup;
+  group: { cardNumber: string; riders: { riderId: string }[] };
   companyId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -449,6 +519,7 @@ function EditCardFormDialog({
 // actually be added.
 function AddRiderToCardDialog({
   group,
+  excludeRiderIds,
   riders,
   cardDocs,
   open,
@@ -456,6 +527,7 @@ function AddRiderToCardDialog({
   t,
 }: {
   group: CardGroup;
+  excludeRiderIds: string[];
   riders: RiderLite[];
   cardDocs: CardDocRow[];
   open: boolean;
@@ -467,9 +539,11 @@ function AddRiderToCardDialog({
   const [search, setSearch] = useState("");
   const [addingId, setAddingId] = useState<string | null>(null);
 
+  // A card with nobody on it yet takes its area from whoever is added first.
+  const hasRiders = group.riders.length > 0;
   const groupArea = group.riders[0]?.area?.trim() || null;
   const candidates = useMemo(() => {
-    const existingIds = new Set(group.riders.map((r) => r.riderId));
+    const existingIds = new Set([...group.riders.map((r) => r.riderId), ...excludeRiderIds]);
     const alreadyAssigned = new Set(
       cardDocs
         .filter((d) =>
@@ -483,7 +557,7 @@ function AddRiderToCardDialog({
     return riders.filter((r) => {
       if (existingIds.has(r.id)) return false;
       if (alreadyAssigned.has(r.id)) return false;
-      if ((r.area?.trim() || null) !== groupArea) return false;
+      if (hasRiders && (r.area?.trim() || null) !== groupArea) return false;
       if (!q) return true;
       return (
         (r.rider_name ?? "").toLowerCase().includes(q) ||
@@ -491,7 +565,7 @@ function AddRiderToCardDialog({
         (r.id_number ?? "").toLowerCase().includes(q)
       );
     });
-  }, [riders, cardDocs, group, groupArea, search]);
+  }, [riders, cardDocs, group, groupArea, hasRiders, excludeRiderIds, search]);
 
   const handleAdd = async (riderId: string) => {
     setAddingId(riderId);
@@ -504,6 +578,7 @@ function AddRiderToCardDialog({
         },
       });
       toast.success(t("operatingCards.toastAddRiderSuccess"));
+      queryClient.invalidateQueries({ queryKey: ["operating-card-stock"] });
       queryClient.invalidateQueries({ queryKey: ["operating-cards-docs"] });
       queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
       queryClient.invalidateQueries({ queryKey: ["rider-documents-expiring"] });
@@ -574,6 +649,331 @@ function AddRiderToCardDialog({
                 </Button>
               </div>
             ))}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Registers a card on its own — its type, number, plate, expiry and file —
+// without putting anyone on it yet. A number that's already registered is
+// refused up front, naming who has it. Once saved, the caller can go
+// straight on to adding riders to it.
+function AddStockCardDialog({
+  companyId,
+  customLabels,
+  holdersByNumber,
+  open,
+  onOpenChange,
+  onCreated,
+  t,
+}: {
+  companyId: string;
+  // Extra card types defined in the documents ("كرت تشغيل ...").
+  customLabels: string[];
+  // Card number -> names of the riders already on it ([] for a registered
+  // card with nobody on it yet).
+  holdersByNumber: Map<string, string[]>;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreated: (cardNumber: string) => void;
+  t: (key: TranslationKey) => string;
+}) {
+  const queryClient = useQueryClient();
+  const createStockFn = useServerFn(createOperatingCardStock);
+  const MAIN = "__main__";
+  const [cardType, setCardType] = useState(MAIN);
+  const [cardNumber, setCardNumber] = useState("");
+  const [plateNumber, setPlateNumber] = useState("");
+  const [expiryDate, setExpiryDate] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const reset = () => {
+    setCardType(MAIN);
+    setCardNumber("");
+    setPlateNumber("");
+    setExpiryDate("");
+    setFile(null);
+  };
+
+  const trimmedNumber = cardNumber.trim();
+  const holders = isValidOperatingCardNumber(trimmedNumber)
+    ? (holdersByNumber.get(trimmedNumber) ?? null)
+    : null;
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!trimmedNumber) return toast.error(t("documents.toastCardNumberRequired"));
+    if (!isValidOperatingCardNumber(trimmedNumber)) {
+      return toast.error(t("documents.toastCardNumberInvalid"));
+    }
+    if (holders) return toast.error(t("operatingCards.cardExistsError"));
+    if (!plateNumber.trim()) return toast.error(t("documents.toastPlateNumberRequired"));
+    if (!expiryDate || !isValidExpiryDate(expiryDate)) {
+      return toast.error(t("documents.toastInvalidDate"));
+    }
+    if (!file) return toast.error(t("documents.toastFileRequired"));
+    if (!hasAllowedDocExtension(file.name)) {
+      return toast.error(t("documents.toastInvalidExtension"));
+    }
+    setSaving(true);
+    try {
+      const extMatch = /\.[a-zA-Z0-9]+$/.exec(file.name);
+      const safeExt = extMatch ? extMatch[0].toLowerCase() : "";
+      const safeCard = trimmedNumber.replace(/[^0-9A-Za-z-]/g, "");
+      const path = `${companyId}/cards/stock-${safeCard}-${Date.now()}${safeExt}`;
+      const { error: upErr } = await supabase.storage
+        .from("rider-documents")
+        .upload(path, file, { upsert: true });
+      if (upErr) throw new Error(upErr.message);
+      try {
+        await createStockFn({
+          data: {
+            cardNumber: trimmedNumber,
+            label: cardType === MAIN ? null : cardType,
+            plateNumber: plateNumber.trim(),
+            expiryDate,
+            storagePath: path,
+            fileName: file.name,
+          },
+        });
+      } catch (err) {
+        // Don't leave the just-uploaded file behind when the card was refused.
+        await supabase.storage.from("rider-documents").remove([path]);
+        throw err;
+      }
+      toast.success(t("operatingCards.toastAddCardSuccess"));
+      // Wait for the list to include the new card before handing it on, so
+      // the "add riders" step can find it.
+      await queryClient.invalidateQueries({ queryKey: ["operating-card-stock"] });
+      const created = trimmedNumber;
+      reset();
+      onOpenChange(false);
+      onCreated(created);
+    } catch (err) {
+      toast.error(errText(err, t("operatingCards.toastAddCardFailed")));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(v) => {
+        onOpenChange(v);
+        if (!v) reset();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t("operatingCards.addCardTitle")}</DialogTitle>
+          <DialogDescription>{t("operatingCards.addCardDesc")}</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-3">
+          <div className="space-y-1.5">
+            <Label className="text-xs">{t("operatingCards.cardTypeLabel")}</Label>
+            <Select value={cardType} onValueChange={setCardType}>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={MAIN}>
+                  {t("documents.type.operating_card" as TranslationKey)}
+                </SelectItem>
+                {customLabels.map((label) => (
+                  <SelectItem key={label} value={label}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-xs">{t("documents.cardNumberLabel")}</Label>
+            <Input
+              value={cardNumber}
+              onChange={(e) => setCardNumber(e.target.value)}
+              dir="ltr"
+              maxLength={11}
+              placeholder={t("documents.cardNumberPlaceholder")}
+              aria-invalid={!!holders}
+            />
+            {holders && (
+              <p className="text-xs font-medium text-destructive">
+                {holders.length > 0
+                  ? `${t("operatingCards.cardExistsWith")}: ${holders.join("، ")}`
+                  : t("operatingCards.cardExistsUnassigned")}
+              </p>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-xs">{t("documents.plateNumberLabel")}</Label>
+            <Input
+              value={plateNumber}
+              onChange={(e) => setPlateNumber(e.target.value)}
+              dir="ltr"
+              maxLength={20}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-xs">{t("documents.expiryDateLabel")}</Label>
+            <DateInputDMY value={expiryDate} onChange={setExpiryDate} />
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-xs">{t("documents.fileLabel")}</Label>
+            <Input
+              type="file"
+              accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            />
+          </div>
+          <div className="flex items-center gap-2 pt-1">
+            <Button type="submit" size="sm" disabled={saving || !!holders}>
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t("admin.save")}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => onOpenChange(false)}>
+              {t("documents.cancelButton")}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Unifies extra card type names: tick the names that are really the same
+// card, choose the one name to keep (or type a new one), and every document
+// under those names is renamed at once.
+function MergeLabelsDialog({
+  customLabels,
+  open,
+  onOpenChange,
+  t,
+}: {
+  customLabels: string[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  t: (key: TranslationKey) => string;
+}) {
+  const queryClient = useQueryClient();
+  const mergeFn = useServerFn(mergeOperatingCardLabels);
+  const NEW = "__new__";
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [target, setTarget] = useState<string>("");
+  const [newName, setNewName] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const reset = () => {
+    setSelected(new Set());
+    setTarget("");
+    setNewName("");
+  };
+
+  const toLabel = target === NEW ? newName.trim() : target;
+
+  const submit = async () => {
+    if (selected.size === 0) return toast.error(t("operatingCards.mergeNothingSelected"));
+    if (!toLabel || !looksLikeOperatingCardLabel(toLabel)) {
+      return toast.error(t("operatingCards.mergeTargetInvalid"));
+    }
+    setSaving(true);
+    try {
+      const res = await mergeFn({ data: { fromLabels: [...selected], toLabel } });
+      toast.success(
+        `${t("operatingCards.mergeSuccess")} (${res.renamed}${
+          res.removedDuplicates
+            ? ` — ${res.removedDuplicates} ${t("operatingCards.mergeDuplicatesRemoved")}`
+            : ""
+        })`,
+      );
+      queryClient.invalidateQueries({ queryKey: ["operating-card-custom-labels"] });
+      queryClient.invalidateQueries({ queryKey: ["operating-card-stock"] });
+      queryClient.invalidateQueries({ queryKey: ["operating-cards-docs"] });
+      queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
+      reset();
+      onOpenChange(false);
+    } catch (err) {
+      toast.error(errText(err, t("operatingCards.mergeFailed")), { duration: 15000 });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(v) => {
+        onOpenChange(v);
+        if (!v) reset();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t("operatingCards.mergeTitle")}</DialogTitle>
+          <DialogDescription>{t("operatingCards.mergeDesc")}</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <Label className="text-xs">{t("operatingCards.mergeFromLabel")}</Label>
+            <div className="space-y-1 rounded-md border p-2">
+              {customLabels.length === 0 && (
+                <p className="text-xs text-muted-foreground">{t("operatingCards.mergeNoLabels")}</p>
+              )}
+              {customLabels.map((label) => (
+                <label key={label} className="flex cursor-pointer items-center gap-2 text-sm">
+                  <Checkbox
+                    checked={selected.has(label)}
+                    onCheckedChange={(v) =>
+                      setSelected((prev) => {
+                        const next = new Set(prev);
+                        if (v) next.add(label);
+                        else next.delete(label);
+                        return next;
+                      })
+                    }
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-xs">{t("operatingCards.mergeToLabel")}</Label>
+            <Select value={target} onValueChange={setTarget}>
+              <SelectTrigger>
+                <SelectValue placeholder={t("operatingCards.mergeToPlaceholder")} />
+              </SelectTrigger>
+              <SelectContent>
+                {customLabels.map((label) => (
+                  <SelectItem key={label} value={label}>
+                    {label}
+                  </SelectItem>
+                ))}
+                <SelectItem value={NEW}>{t("operatingCards.mergeNewName")}</SelectItem>
+              </SelectContent>
+            </Select>
+            {target === NEW && (
+              <Input
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="كرت تشغيل ..."
+              />
+            )}
+          </div>
+          <div className="flex items-center gap-2 pt-1">
+            <Button type="button" size="sm" disabled={saving} onClick={submit}>
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                t("operatingCards.mergeButtonConfirm")
+              )}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => onOpenChange(false)}>
+              {t("documents.cancelButton")}
+            </Button>
           </div>
         </div>
       </DialogContent>
@@ -741,6 +1141,11 @@ function AdminOperatingCards() {
   const deleteGroupFn = useServerFn(deleteOperatingCardGroup);
   const removeRiderFn = useServerFn(removeRiderFromOperatingCard);
   const customLabelsFn = useServerFn(listCustomOperatingCardLabels);
+  const listStockFn = useServerFn(listOperatingCardStock);
+  const deleteStockFn = useServerFn(deleteOperatingCardStock);
+  const stockUrlFn = useServerFn(getOperatingCardStockFileUrl);
+  const [addCardOpen, setAddCardOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [bulkOpen, setBulkOpen] = useState(false);
   const [editingGroupKey, setEditingGroupKey] = useState<string | null>(null);
@@ -837,6 +1242,11 @@ function AdminOperatingCards() {
     queryFn: () => customLabelsFn(),
   });
 
+  const stockQuery = useQuery({
+    queryKey: ["operating-card-stock"],
+    queryFn: () => listStockFn() as Promise<StockCard[]>,
+  });
+
   const isLoading = ridersQuery.isLoading || cardDocsQuery.isLoading;
 
   const areas = useMemo(
@@ -927,9 +1337,67 @@ function AdminOperatingCards() {
     return [...byKey.values()].sort((a, b) => a.cardNumber.localeCompare(b.cardNumber));
   }, [cardDocsQuery.data, ridersQuery.data]);
 
+  // One row per card NUMBER: every document type the number is on (the main
+  // card slot, an extra "كرت تشغيل ..." document) is merged into a single
+  // row, plus unassigned cards that nobody is on yet.
+  const rows = useMemo(() => {
+    const typeLabel = (g: CardGroup) => g.label ?? t(docTypeKey(g.docType as DocType));
+    const byNumber = new Map<string, CardGroup[]>();
+    for (const g of groups) {
+      const list = byNumber.get(g.cardNumber) ?? [];
+      list.push(g);
+      byNumber.set(g.cardNumber, list);
+    }
+    const stockByNumber = new Map((stockQuery.data ?? []).map((s) => [s.card_number.trim(), s]));
+    const numbers = new Set([...byNumber.keys(), ...stockByNumber.keys()]);
+    const result: CardRow[] = [];
+    for (const cardNumber of numbers) {
+      const cardGroups = byNumber.get(cardNumber) ?? [];
+      // A card that has riders never shows its (stale) unassigned entry.
+      const stock = cardGroups.length === 0 ? (stockByNumber.get(cardNumber) ?? null) : null;
+      const primary =
+        cardGroups.find((g) => g.docType === "operating_card") ??
+        cardGroups.find((g) => g.fileRiderId) ??
+        cardGroups[0] ??
+        null;
+      const withFile = cardGroups.find((g) => g.fileRiderId) ?? null;
+      const expiryDate = primary?.expiryDate ?? withFile?.expiryDate ?? stock?.expiry_date ?? null;
+      const hasFile = !!withFile || !!stock?.storage_path;
+      const computed = hasFile ? computeDocStatus(expiryDate) : null;
+      result.push({
+        key: `card:${cardNumber}`,
+        cardNumber,
+        groups: cardGroups,
+        primary,
+        stock,
+        typeLabels: cardGroups.length
+          ? [...new Set(cardGroups.map(typeLabel))]
+          : [stock?.label ?? t("documents.type.operating_card" as TranslationKey)],
+        plateNumber:
+          primary?.plateNumber ??
+          cardGroups.find((g) => g.plateNumber)?.plateNumber ??
+          stock?.plate_number ??
+          null,
+        expiryDate,
+        status: computed?.status ?? "missing",
+        daysLeft: computed?.daysLeft ?? null,
+        hasFile,
+        riders: cardGroups.flatMap((g) => g.riders.map((r) => ({ ...r, target: groupTarget(g) }))),
+      });
+    }
+    return result.sort((a, b) => a.cardNumber.localeCompare(b.cardNumber));
+  }, [groups, stockQuery.data, t]);
+
+  // Who already has each registered card number — the add-card dialog
+  // refuses a duplicate and names them.
+  const holdersByNumber = useMemo(
+    () => new Map(rows.map((r) => [r.cardNumber, [...new Set(r.riders.map((x) => x.riderName))]])),
+    [rows],
+  );
+
   const [statusFilter, setStatusFilter] = useState<"all" | DocStatus>("all");
-  const filteredGroups = useMemo(() => {
-    let result = groups;
+  const filteredRows = useMemo(() => {
+    let result = rows;
     const q = search.trim().toLowerCase();
     if (q) {
       result = result.filter(
@@ -951,26 +1419,49 @@ function AdminOperatingCards() {
       result = result.filter((g) => g.status === statusFilter);
     }
     return result;
-  }, [groups, search, areaFilter, statusFilter]);
+  }, [rows, search, areaFilter, statusFilter]);
 
   // One row per rider (not per card) — reads like the bulk-upload sheet,
-  // so it can also serve as a starting point for a re-upload. xlsx is
-  // loaded on demand, same reasoning as the rider roster's own export.
+  // so it can also serve as a starting point for a re-upload. An unassigned
+  // card is one line with the rider columns left empty. xlsx is loaded on
+  // demand, same reasoning as the rider roster's own export.
   const handleExportExcel = async () => {
     const XLSX = await import("xlsx");
-    const rows = filteredGroups.flatMap((g) =>
-      g.riders.map((r) => ({
+    const lines = filteredRows.flatMap((g) => {
+      const base = {
         [t("operatingCards.tableCardNumber")]: g.cardNumber,
-        [t("operatingCards.tableType")]: g.label ?? t(docTypeKey(g.docType as DocType)),
         [t("documents.plateNumberLabel")]: g.plateNumber ?? "",
         [t("documents.expiryDateLabel")]: g.expiryDate ?? "",
-        [t("admin.riderNameLabel")]: r.riderName,
-        [t("admin.tableIqama")]: r.iqamaNumber ?? "",
-        [t("admin.tableIdNumber")]: r.idNumber ?? "",
-        [t("admin.riderAreaLabel")]: r.area ?? "",
-      })),
-    );
-    const sheet = XLSX.utils.json_to_sheet(rows);
+      };
+      if (g.riders.length === 0) {
+        return [
+          {
+            ...base,
+            [t("operatingCards.tableType")]: t("operatingCards.unassignedBadge"),
+            [t("admin.riderNameLabel")]: "",
+            [t("admin.tableIqama")]: "",
+            [t("admin.tableIdNumber")]: "",
+            [t("admin.riderAreaLabel")]: "",
+          },
+        ];
+      }
+      return g.riders.map((r) => {
+        const group = g.groups.find(
+          (x) =>
+            x.label === r.target.label && (r.target.label ? true : x.docType === r.target.docType),
+        );
+        return {
+          ...base,
+          [t("operatingCards.tableType")]:
+            group?.label ?? t(docTypeKey((group?.docType ?? "operating_card") as DocType)),
+          [t("admin.riderNameLabel")]: r.riderName,
+          [t("admin.tableIqama")]: r.iqamaNumber ?? "",
+          [t("admin.tableIdNumber")]: r.idNumber ?? "",
+          [t("admin.riderAreaLabel")]: r.area ?? "",
+        };
+      });
+    });
+    const sheet = XLSX.utils.json_to_sheet(lines);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, sheet, "Operating Cards");
     const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
@@ -987,25 +1478,40 @@ function AdminOperatingCards() {
     URL.revokeObjectURL(url);
   };
 
-  const editingGroup = groups.find((g) => g.key === editingGroupKey) ?? null;
-  const editingFormGroup = groups.find((g) => g.key === editingFormGroupKey) ?? null;
-  const deletingGroup = groups.find((g) => g.key === deletingGroupKey) ?? null;
+  const editingRow = rows.find((g) => g.key === editingGroupKey) ?? null;
+  const editingFormRow = rows.find((g) => g.key === editingFormGroupKey) ?? null;
+  const deletingRow = rows.find((g) => g.key === deletingGroupKey) ?? null;
+  // "<row key>::<group key>" — which card, and which of its types (empty for
+  // an unassigned card, which gets the main card type).
+  const addingSep = addingToGroupKey?.indexOf("::") ?? -1;
+  const addingToRow =
+    addingSep >= 0
+      ? (rows.find((g) => g.key === addingToGroupKey!.slice(0, addingSep)) ?? null)
+      : null;
+  const addingGroupKey = addingSep >= 0 ? addingToGroupKey!.slice(addingSep + 2) : "";
+
+  const invalidateCards = () => {
+    queryClient.invalidateQueries({ queryKey: ["operating-card-stock"] });
+    queryClient.invalidateQueries({ queryKey: ["operating-cards-docs"] });
+    queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
+    queryClient.invalidateQueries({ queryKey: ["rider-documents-expiring"] });
+    queryClient.invalidateQueries({ queryKey: ["expiry-alerts-docs"] });
+    queryClient.invalidateQueries({ queryKey: ["expiry-alerts-full-riders"] });
+  };
 
   const handleDeleteGroup = async () => {
-    if (!deletingGroup) return;
+    if (!deletingRow) return;
     try {
-      await deleteGroupFn({
-        data: {
-          target: groupTarget(deletingGroup),
-          cardNumber: deletingGroup.cardNumber,
-        },
-      });
+      for (const group of deletingRow.groups) {
+        await deleteGroupFn({
+          data: { target: groupTarget(group), cardNumber: group.cardNumber },
+        });
+      }
+      if (deletingRow.stock) {
+        await deleteStockFn({ data: { cardNumber: deletingRow.cardNumber } });
+      }
       toast.success(t("operatingCards.toastDeleteSuccess"));
-      queryClient.invalidateQueries({ queryKey: ["operating-cards-docs"] });
-      queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
-      queryClient.invalidateQueries({ queryKey: ["rider-documents-expiring"] });
-      queryClient.invalidateQueries({ queryKey: ["expiry-alerts-docs"] });
-      queryClient.invalidateQueries({ queryKey: ["expiry-alerts-full-riders"] });
+      invalidateCards();
     } catch (err) {
       toast.error(errText(err, t("operatingCards.toastDeleteFailed")));
     } finally {
@@ -1024,11 +1530,7 @@ function AdminOperatingCards() {
         },
       });
       toast.success(t("operatingCards.toastRemoveRiderSuccess"));
-      queryClient.invalidateQueries({ queryKey: ["operating-cards-docs"] });
-      queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
-      queryClient.invalidateQueries({ queryKey: ["rider-documents-expiring"] });
-      queryClient.invalidateQueries({ queryKey: ["expiry-alerts-docs"] });
-      queryClient.invalidateQueries({ queryKey: ["expiry-alerts-full-riders"] });
+      invalidateCards();
     } catch (err) {
       toast.error(errText(err, t("operatingCards.toastRemoveRiderFailed")));
     } finally {
@@ -1036,7 +1538,44 @@ function AdminOperatingCards() {
     }
   };
 
-  const addingToGroup = groups.find((g) => g.key === addingToGroupKey) ?? null;
+  // The card's own file: through a rider on it, or the unassigned card's file.
+  const openCardFile = async (g: CardRow, download: boolean) => {
+    const group = g.primary?.fileRiderId ? g.primary : g.groups.find((x) => x.fileRiderId);
+    if (group?.fileRiderId) {
+      return download
+        ? handleDownload(group.fileRiderId, fileDocTypeFor(group))
+        : handleView(group.fileRiderId, fileDocTypeFor(group));
+    }
+    if (g.stock?.storage_path) {
+      try {
+        const { url } = await stockUrlFn({
+          data: { cardNumber: g.cardNumber, preview: !download },
+        });
+        window.open(url, "_blank");
+      } catch (err) {
+        toast.error(errText(err, t("documents.toastDownloadFailed")));
+      }
+    }
+  };
+
+  // Group a new rider joins: the card's main slot, or — for an unassigned
+  // card — a fresh main-slot group with nobody on it yet.
+  const addTargetFor = (g: CardRow): CardGroup =>
+    g.primary ?? {
+      key: g.key,
+      docType: "operating_card",
+      // The type the card was registered as (main card or an extra type).
+      label: g.stock?.label ?? null,
+      cardNumber: g.cardNumber,
+      groupFile: null,
+      fileRiderId: null,
+      formFileRiderId: null,
+      plateNumber: g.plateNumber,
+      expiryDate: g.expiryDate,
+      status: g.status,
+      daysLeft: g.daysLeft,
+      riders: [],
+    };
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-2 space-y-5 duration-500">
@@ -1052,6 +1591,18 @@ function AdminOperatingCards() {
               {t("operatingCards.exportButton")}
             </Button>
           )}
+          {canWrite && companyId && (
+            <Button type="button" size="sm" variant="outline" onClick={() => setAddCardOpen(true)}>
+              <Plus className="ms-1.5 h-3.5 w-3.5" />
+              {t("operatingCards.addCardButton")}
+            </Button>
+          )}
+          {canWrite && !isStaff && (customLabelsQuery.data?.length ?? 0) > 1 && (
+            <Button type="button" size="sm" variant="outline" onClick={() => setMergeOpen(true)}>
+              <Pencil className="ms-1.5 h-3.5 w-3.5" />
+              {t("operatingCards.mergeButton")}
+            </Button>
+          )}
           {canUploadSheet && (
             <Button type="button" size="sm" onClick={() => setBulkOpen(true)}>
               <Upload className="ms-1.5 h-3.5 w-3.5" />
@@ -1061,6 +1612,25 @@ function AdminOperatingCards() {
         </div>
       </div>
 
+      {canWrite && companyId && (
+        <AddStockCardDialog
+          companyId={companyId}
+          customLabels={customLabelsQuery.data ?? []}
+          holdersByNumber={holdersByNumber}
+          open={addCardOpen}
+          onOpenChange={setAddCardOpen}
+          onCreated={(cardNumber) => setAddingToGroupKey(`card:${cardNumber}::`)}
+          t={t}
+        />
+      )}
+      {canWrite && !isStaff && (
+        <MergeLabelsDialog
+          customLabels={customLabelsQuery.data ?? []}
+          open={mergeOpen}
+          onOpenChange={setMergeOpen}
+          t={t}
+        />
+      )}
       {canUploadSheet && (
         <BulkUploadDialog
           open={bulkOpen}
@@ -1069,18 +1639,18 @@ function AdminOperatingCards() {
           t={t}
         />
       )}
-      {editingGroup && companyId && (
+      {editingRow && companyId && (
         <EditCardGroupDialog
-          group={editingGroup}
+          row={editingRow}
           companyId={companyId}
           open={!!editingGroupKey}
           onOpenChange={(v) => setEditingGroupKey(v ? editingGroupKey : null)}
           t={t}
         />
       )}
-      {editingFormGroup && companyId && (
+      {editingFormRow && companyId && editingFormRow.riders.length > 0 && (
         <EditCardFormDialog
-          group={editingFormGroup}
+          group={editingFormRow}
           companyId={companyId}
           open={!!editingFormGroupKey}
           onOpenChange={(v) => setEditingFormGroupKey(v ? editingFormGroupKey : null)}
@@ -1104,9 +1674,12 @@ function AdminOperatingCards() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      {addingToGroup && (
+      {addingToRow && (
         <AddRiderToCardDialog
-          group={addingToGroup}
+          group={
+            addingToRow.groups.find((x) => x.key === addingGroupKey) ?? addTargetFor(addingToRow)
+          }
+          excludeRiderIds={[]}
           riders={ridersQuery.data ?? []}
           cardDocs={cardDocsQuery.data ?? []}
           open={!!addingToGroupKey}
@@ -1141,7 +1714,7 @@ function AdminOperatingCards() {
             {t("operatingCards.listTitle")}
           </CardTitle>
           <CardDescription>
-            {t("operatingCards.listDesc")} ({filteredGroups.length})
+            {t("operatingCards.listDesc")} ({filteredRows.length})
           </CardDescription>
           <div className="flex flex-col gap-2 pt-2 sm:flex-row">
             <div className="relative flex-1">
@@ -1190,12 +1763,12 @@ function AdminOperatingCards() {
               <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
             </div>
           )}
-          {!isLoading && filteredGroups.length === 0 && (
+          {!isLoading && filteredRows.length === 0 && (
             <p className="py-10 text-center text-sm text-muted-foreground">
               {t("operatingCards.empty")}
             </p>
           )}
-          {!isLoading && filteredGroups.length > 0 && (
+          {!isLoading && filteredRows.length > 0 && (
             <div className="overflow-hidden rounded-xl border">
               <div className="max-h-[36rem] overflow-auto">
                 <Table wrapperClassName="overflow-visible">
@@ -1226,157 +1799,226 @@ function AdminOperatingCards() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filteredGroups.map((g) => (
-                      <TableRow key={g.key}>
-                        <TableCell className="whitespace-nowrap font-mono text-sm" dir="ltr">
-                          {g.cardNumber}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-sm">
-                          {g.label ?? t(docTypeKey(g.docType as DocType))}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap font-mono text-sm" dir="ltr">
-                          {g.plateNumber || "—"}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          <Badge variant="secondary" className="gap-1 text-xs">
-                            <Users className="h-3 w-3" />
-                            {g.riders.length}/3
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          {g.fileRiderId ? (
-                            <StatusBadge status={g.status} daysLeft={g.daysLeft} t={t} />
-                          ) : (
-                            <span className="text-xs font-medium text-amber-600">
-                              {t("documents.cardPendingFile")}
-                            </span>
-                          )}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
-                          {g.expiryDate ? formatDate(g.expiryDate) : "—"}
-                        </TableCell>
-                        <TableCell>
-                          <div className="space-y-1">
-                            {g.riders.map((r) => (
-                              <div key={r.riderId} className="flex min-w-0 items-center gap-1">
-                                <div className="min-w-0 flex-1">
-                                  <span className="text-sm font-medium">{r.riderName}</span>{" "}
-                                  <span className="font-mono text-xs text-muted-foreground">
-                                    {r.idText}
-                                  </span>
-                                  {r.area && (
-                                    <span className="ms-1.5 text-xs text-muted-foreground">
-                                      · {r.area}
-                                    </span>
+                    {filteredRows.map((g) => {
+                      const mixedTypes = g.groups.length > 1;
+                      // One place per document, main + extra together — the
+                      // same person on both takes two of the 3 places.
+                      const distinctCount = g.riders.length;
+                      const cardFull = distinctCount >= 3;
+                      return (
+                        <TableRow key={g.key}>
+                          <TableCell className="whitespace-nowrap font-mono text-sm" dir="ltr">
+                            {g.cardNumber}
+                          </TableCell>
+                          <TableCell className="text-sm">
+                            <div className="space-y-0.5">
+                              {g.typeLabels.map((label) => (
+                                <div key={label} className="whitespace-nowrap">
+                                  {label}
+                                </div>
+                              ))}
+                              {g.stock && (
+                                <Badge variant="outline" className="text-[10px]">
+                                  {t("operatingCards.unassignedBadge")}
+                                </Badge>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap font-mono text-sm" dir="ltr">
+                            {g.plateNumber || "—"}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap">
+                            <Badge
+                              variant={distinctCount > 3 ? "destructive" : "secondary"}
+                              className="gap-1 text-xs"
+                              title={
+                                distinctCount > 3 ? t("operatingCards.overLimitHint") : undefined
+                              }
+                            >
+                              <Users className="h-3 w-3" />
+                              {distinctCount}/3
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap">
+                            {g.hasFile ? (
+                              <StatusBadge status={g.status} daysLeft={g.daysLeft} t={t} />
+                            ) : (
+                              <span className="text-xs font-medium text-amber-600">
+                                {t("documents.cardPendingFile")}
+                              </span>
+                            )}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
+                            {g.expiryDate ? formatDate(g.expiryDate) : "—"}
+                          </TableCell>
+                          <TableCell>
+                            <div className="space-y-1.5">
+                              {g.groups.length === 0 && (
+                                <div className="space-y-1">
+                                  <p className="text-xs text-muted-foreground">
+                                    {t("operatingCards.unassignedHint")}
+                                  </p>
+                                  {canWrite && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-6 gap-1 px-1.5 text-xs text-primary hover:text-primary"
+                                      onClick={() => setAddingToGroupKey(`${g.key}::`)}
+                                    >
+                                      <UserPlus className="h-3 w-3" />
+                                      {t("operatingCards.addRiderButton")}
+                                    </Button>
                                   )}
                                 </div>
-                                {canDeleteCard && (
-                                  <Button
-                                    type="button"
-                                    size="icon"
-                                    variant="ghost"
-                                    className="h-5 w-5 shrink-0 text-muted-foreground hover:text-destructive"
-                                    title={t("operatingCards.removeRiderButton")}
-                                    onClick={() =>
-                                      setRemovingRider({
-                                        target: groupTarget(g),
-                                        cardNumber: g.cardNumber,
-                                        riderId: r.riderId,
-                                        riderName: r.riderName,
-                                      })
+                              )}
+                              {g.groups.map((grp) => {
+                                // 3 places taken (main + extra together): no
+                                // more additions to any type, not even the
+                                // same person again.
+                                const canAddHere = canWrite && !cardFull;
+                                return (
+                                  <div
+                                    key={grp.key}
+                                    className={
+                                      mixedTypes
+                                        ? "space-y-1 rounded-md border px-2 py-1.5"
+                                        : "space-y-1"
                                     }
                                   >
-                                    <X className="h-3 w-3" />
-                                  </Button>
+                                    {mixedTypes && (
+                                      <p className="text-[11px] font-semibold text-muted-foreground">
+                                        {grp.label ?? t(docTypeKey(grp.docType as DocType))}
+                                      </p>
+                                    )}
+                                    {grp.riders.map((r) => (
+                                      <div
+                                        key={`${r.riderId}:${r.docType}`}
+                                        className="flex min-w-0 items-center gap-1"
+                                      >
+                                        <div className="min-w-0 flex-1">
+                                          <span className="text-sm font-medium">{r.riderName}</span>{" "}
+                                          <span className="font-mono text-xs text-muted-foreground">
+                                            {r.idText}
+                                          </span>
+                                          {r.area && (
+                                            <span className="ms-1.5 text-xs text-muted-foreground">
+                                              · {r.area}
+                                            </span>
+                                          )}
+                                        </div>
+                                        {canDeleteCard && (
+                                          <Button
+                                            type="button"
+                                            size="icon"
+                                            variant="ghost"
+                                            className="h-5 w-5 shrink-0 text-muted-foreground hover:text-destructive"
+                                            title={t("operatingCards.removeRiderButton")}
+                                            onClick={() =>
+                                              setRemovingRider({
+                                                target: groupTarget(grp),
+                                                cardNumber: g.cardNumber,
+                                                riderId: r.riderId,
+                                                riderName: r.riderName,
+                                              })
+                                            }
+                                          >
+                                            <X className="h-3 w-3" />
+                                          </Button>
+                                        )}
+                                      </div>
+                                    ))}
+                                    {canAddHere && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-6 gap-1 px-1.5 text-xs text-primary hover:text-primary"
+                                        onClick={() => setAddingToGroupKey(`${g.key}::${grp.key}`)}
+                                      >
+                                        <UserPlus className="h-3 w-3" />
+                                        {t("operatingCards.addRiderButton")}
+                                      </Button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </TableCell>
+                          <TableCell className="sticky end-0 z-10 bg-background text-end shadow-[-4px_0_6px_-4px_rgb(0_0_0/0.15)]">
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button type="button" size="sm" variant="ghost">
+                                  <MoreVertical className="h-4 w-4" />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                {canWrite && (
+                                  <DropdownMenuItem onClick={() => setEditingGroupKey(g.key)}>
+                                    <Pencil className="h-3.5 w-3.5" />
+                                    {t("operatingCards.editGroupButton")}
+                                  </DropdownMenuItem>
                                 )}
-                              </div>
-                            ))}
-                            {canWrite && g.riders.length < 3 && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                className="h-6 gap-1 px-1.5 text-xs text-primary hover:text-primary"
-                                onClick={() => setAddingToGroupKey(g.key)}
-                              >
-                                <UserPlus className="h-3 w-3" />
-                                {t("operatingCards.addRiderButton")}
-                              </Button>
-                            )}
-                          </div>
-                        </TableCell>
-                        <TableCell className="sticky end-0 z-10 bg-background text-end shadow-[-4px_0_6px_-4px_rgb(0_0_0/0.15)]">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button type="button" size="sm" variant="ghost">
-                                <MoreVertical className="h-4 w-4" />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              {canWrite && (
-                                <DropdownMenuItem onClick={() => setEditingGroupKey(g.key)}>
-                                  <Pencil className="h-3.5 w-3.5" />
-                                  {t("operatingCards.editGroupButton")}
-                                </DropdownMenuItem>
-                              )}
-                              {canWrite && (
-                                <DropdownMenuItem onClick={() => setEditingFormGroupKey(g.key)}>
-                                  <FileText className="h-3.5 w-3.5" />
-                                  {t("operatingCards.editFormButton")}
-                                </DropdownMenuItem>
-                              )}
-                              {g.fileRiderId && (
-                                <>
-                                  <DropdownMenuItem
-                                    onClick={() => handleView(g.fileRiderId!, fileDocTypeFor(g))}
-                                  >
-                                    <Eye className="h-3.5 w-3.5" />
-                                    {t("documents.viewButton")}
+                                {canWrite && g.riders.length > 0 && (
+                                  <DropdownMenuItem onClick={() => setEditingFormGroupKey(g.key)}>
+                                    <FileText className="h-3.5 w-3.5" />
+                                    {t("operatingCards.editFormButton")}
                                   </DropdownMenuItem>
+                                )}
+                                {g.hasFile && (
+                                  <>
+                                    <DropdownMenuItem onClick={() => openCardFile(g, false)}>
+                                      <Eye className="h-3.5 w-3.5" />
+                                      {t("documents.viewButton")}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem onClick={() => openCardFile(g, true)}>
+                                      <Download className="h-3.5 w-3.5" />
+                                      {t("documents.downloadButton")}
+                                    </DropdownMenuItem>
+                                  </>
+                                )}
+                                {(() => {
+                                  const formRiderId =
+                                    g.groups.find((x) => x.formFileRiderId)?.formFileRiderId ??
+                                    null;
+                                  return (
+                                    formRiderId && (
+                                      <>
+                                        <DropdownMenuItem
+                                          onClick={() =>
+                                            handleView(formRiderId, "vehicle_registration")
+                                          }
+                                        >
+                                          <Eye className="h-3.5 w-3.5" />
+                                          {t("operatingCards.viewFormButton")}
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem
+                                          onClick={() =>
+                                            handleDownload(formRiderId, "vehicle_registration")
+                                          }
+                                        >
+                                          <Download className="h-3.5 w-3.5" />
+                                          {t("operatingCards.downloadFormButton")}
+                                        </DropdownMenuItem>
+                                      </>
+                                    )
+                                  );
+                                })()}
+                                {canDeleteCard && (
                                   <DropdownMenuItem
-                                    onClick={() =>
-                                      handleDownload(g.fileRiderId!, fileDocTypeFor(g))
-                                    }
+                                    onClick={() => setDeletingGroupKey(g.key)}
+                                    className="text-destructive focus:text-destructive"
                                   >
-                                    <Download className="h-3.5 w-3.5" />
-                                    {t("documents.downloadButton")}
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    {t("documents.deleteButton")}
                                   </DropdownMenuItem>
-                                </>
-                              )}
-                              {g.formFileRiderId && (
-                                <>
-                                  <DropdownMenuItem
-                                    onClick={() =>
-                                      handleView(g.formFileRiderId!, "vehicle_registration")
-                                    }
-                                  >
-                                    <Eye className="h-3.5 w-3.5" />
-                                    {t("operatingCards.viewFormButton")}
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    onClick={() =>
-                                      handleDownload(g.formFileRiderId!, "vehicle_registration")
-                                    }
-                                  >
-                                    <Download className="h-3.5 w-3.5" />
-                                    {t("operatingCards.downloadFormButton")}
-                                  </DropdownMenuItem>
-                                </>
-                              )}
-                              {canDeleteCard && (
-                                <DropdownMenuItem
-                                  onClick={() => setDeletingGroupKey(g.key)}
-                                  className="text-destructive focus:text-destructive"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                  {t("documents.deleteButton")}
-                                </DropdownMenuItem>
-                              )}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                                )}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </div>

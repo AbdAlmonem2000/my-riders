@@ -297,6 +297,29 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
     );
     const riderById = new Map((ridersRaw ?? []).map((r) => [r.id, r]));
 
+    // Every operating-card row of every type (main slot + extra "كرت تشغيل
+    // ..." documents) — the 3-rider limit counts the card number as a whole.
+    const allCardRows = (
+      await fetchAllRows<{
+        rider_id: string;
+        card_number: string | null;
+        doc_type: string;
+        label: string | null;
+      }>(({ from, to }) =>
+        supabaseAdmin
+          .from("rider_documents")
+          .select("rider_id, card_number, doc_type, label")
+          .eq("company_id", companyId)
+          .not("card_number", "is", null)
+          .order("id", { ascending: true })
+          .range(from, to),
+      )
+    ).filter((r) => isOperatingCardDocType(r.doc_type, r.label));
+    const isTargetRow = (r: { doc_type: string; label: string | null }) =>
+      isFixedTarget(data.target)
+        ? r.doc_type === data.target.docType
+        : r.label?.trim() === data.target.label;
+
     // A rider moving to a different card in this same sheet no longer
     // counts toward their old card's group.
     const newCardByRider = new Map(resolved.map((r) => [r.riderId, r.cardNumber]));
@@ -327,12 +350,41 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
 
       const firstRowForCard = resolved.find((r) => r.cardNumber === cardNumber)!.rowNumber;
 
-      if (members.length > 3) {
+      // Places on this number before and after the sheet, every type
+      // together (main + extra documents), one per document — the same person
+      // on two types takes two places. A rider's existing place of this
+      // sheet's type is replaced, not added to; one leaving for another card
+      // of this type no longer counts here.
+      const placeKey = (riderId: string, slot: string) => `${riderId}|${slot}`;
+      const slotOf = (r: { doc_type: string; label: string | null }) =>
+        looksLikeOperatingCardLabel(r.label) ? `label:${r.label!.trim()}` : r.doc_type;
+      const targetSlot = isFixedTarget(data.target)
+        ? data.target.docType
+        : `label:${data.target.label.trim()}`;
+      const placesBefore = new Set<string>();
+      for (const e of allCardRows) {
+        if (e.card_number !== cardNumber) continue;
+        placesBefore.add(placeKey(e.rider_id, slotOf(e)));
+      }
+      const placesAfter = new Set<string>();
+      for (const e of allCardRows) {
+        if (e.card_number !== cardNumber) continue;
+        const movingTo = newCardByRider.get(e.rider_id);
+        if (isTargetRow(e) && movingTo && movingTo !== cardNumber) continue;
+        placesAfter.add(placeKey(e.rider_id, slotOf(e)));
+      }
+      for (const r of resolved) {
+        if (r.cardNumber === cardNumber) placesAfter.add(placeKey(r.riderId, targetSlot));
+      }
+      // More than 3 already (older data) is left alone as long as the sheet
+      // doesn't add a place to it.
+      if (placesAfter.size > 3 && placesAfter.size > placesBefore.size) {
+        const names = [...new Set([...placesAfter].map((k) => k.split("|")[0]))]
+          .map((id) => riderById.get(id)?.rider_name?.trim() || "مندوب بدون اسم")
+          .join("، ");
         groupErrors.push({
           rowNumber: firstRowForCard,
-          message: `كرت التشغيل رقم ${cardNumber} هيبقى معاه ${members.length} مناديب (الحد الأقصى 3) — ${members
-            .map((m) => m.name)
-            .join("، ")}`,
+          message: `كرت التشغيل رقم ${cardNumber} هيبقى عليه ${placesAfter.size} (الحد الأقصى 3 على الكرت الأساسي والإضافي مع بعض) — ${names}`,
         });
         continue;
       }
@@ -394,6 +446,11 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
         .upsert(payload.slice(i, i + CHUNK), { onConflict: "rider_id,doc_type" });
       if (error) throw new Error(error.message);
     }
+
+    // A card number that was sitting in the unassigned-cards list now has
+    // riders: they inherit its file (and plate/expiry where the sheet left
+    // them blank), and it leaves that list.
+    await absorbStockCards(supabaseAdmin, companyId, [...cardNumbers]);
 
     return { ok: true, count: resolved.length };
   });
@@ -473,6 +530,11 @@ const GroupMetaInput = z.object({
   // Present only when the admin is renumbering the whole group — every
   // rider currently on `cardNumber` moves to this new number together.
   newCardNumber: z.string().trim().nullable().optional(),
+  // Apply to the card number under EVERY operating-card type at once (the
+  // main slot and any extra "كرت تشغيل ..." document) — what the Operating
+  // Cards page does, since it shows them as one card. Done in one update so
+  // a renumber can never leave the card split across two numbers.
+  allTypes: z.boolean().optional(),
 });
 
 export const updateOperatingCardGroup = createServerFn({ method: "POST" })
@@ -482,12 +544,38 @@ export const updateOperatingCardGroup = createServerFn({ method: "POST" })
     const { supabase, userId } = context;
     const companyId = await resolveDocumentsCompany(supabase, userId, true);
     await assertOperatingCardsAccess(supabase, userId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     if (data.expiryDate && !isValidExpiryDate(data.expiryDate)) {
       throw new Error("تاريخ الانتهاء غير صحيح");
     }
     const plateNumber = data.plateNumber?.trim() || null;
     if (!plateNumber) throw new Error("لازم إدخال رقم اللوحة");
+
+    // Every operating-card row on a card number, of any type.
+    const cardRowsOn = async (cardNumber: string) => {
+      const { data: rows } = await supabaseAdmin
+        .from("rider_documents")
+        .select("id, rider_id, doc_type, label")
+        .eq("company_id", companyId)
+        .eq("card_number", cardNumber);
+      return (rows ?? []).filter((r) => isOperatingCardDocType(r.doc_type, r.label));
+    };
+
+    // The rows this call changes.
+    const scopeRows = data.allTypes
+      ? await cardRowsOn(data.cardNumber)
+      : ((
+          (await byTarget(
+            supabaseAdmin
+              .from("rider_documents")
+              .select("id, rider_id, doc_type, label")
+              .eq("company_id", companyId)
+              .eq("card_number", data.cardNumber),
+            data.target,
+          )) as { data: { id: string; rider_id: string }[] | null }
+        ).data ?? []);
+    if (scopeRows.length === 0) throw new Error("رقم الكرت ده مش مرتبط بأي مندوب");
 
     const newCardNumber = data.newCardNumber?.trim() || null;
     const isRenumbering = !!newCardNumber && newCardNumber !== data.cardNumber;
@@ -496,35 +584,17 @@ export const updateOperatingCardGroup = createServerFn({ method: "POST" })
       if (!isValidOperatingCardNumber(newCardNumber!)) {
         throw new Error(`رقم كرت التشغيل لازم يكون بالشكل ${OPERATING_CARD_NUMBER_FORMAT} بالظبط`);
       }
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-
-      const groupResult: { data: { rider_id: string }[] | null } = await byTarget(
-        supabaseAdmin
-          .from("rider_documents")
-          .select("rider_id")
-          .eq("company_id", companyId)
-          .eq("card_number", data.cardNumber),
-        data.target,
-      );
-      const groupRiderIds = [...new Set((groupResult.data ?? []).map((r) => r.rider_id))];
-      if (groupRiderIds.length === 0) throw new Error("رقم الكرت ده مش مرتبط بأي مندوب");
-
-      const targetResult: { data: { rider_id: string }[] | null } = await byTarget(
-        supabaseAdmin
-          .from("rider_documents")
-          .select("rider_id")
-          .eq("company_id", companyId)
-          .eq("card_number", newCardNumber),
-        data.target,
-      );
-      const targetRiderIds = [...new Set((targetResult.data ?? []).map((r) => r.rider_id))].filter(
-        (id) => !groupRiderIds.includes(id),
+      const movingIds = [...new Set(scopeRows.map((r) => r.rider_id))];
+      // Documents already on the new number, any type — each is one place.
+      const onNewRows = await cardRowsOn(newCardNumber!);
+      const onNewIds = [...new Set(onNewRows.map((r) => r.rider_id))].filter(
+        (id) => !movingIds.includes(id),
       );
 
       const { data: allRidersRaw } = await supabaseAdmin
         .from("riders")
         .select("id, rider_name, area")
-        .in("id", [...groupRiderIds, ...targetRiderIds]);
+        .in("id", [...movingIds, ...onNewIds]);
       const riderById = new Map(
         (allRidersRaw ?? []).map((r) => [
           r.id,
@@ -534,14 +604,17 @@ export const updateOperatingCardGroup = createServerFn({ method: "POST" })
       const namesOf = (ids: string[]) =>
         ids.map((id) => riderById.get(id)?.rider_name?.trim() || "مندوب بدون اسم").join("، ");
 
-      if (targetRiderIds.length + groupRiderIds.length > 3) {
+      // The limit is 3 people on a card number, main + extra together. A
+      // card that already has more (older data) can still be renumbered
+      // onto a free number — it just can't be merged into another card.
+      if (onNewRows.length > 0 && onNewRows.length + scopeRows.length > 3) {
         throw new Error(
-          `كرت التشغيل رقم ${newCardNumber} هيبقى معاه ${targetRiderIds.length + groupRiderIds.length} مناديب (الحد الأقصى 3) — مستخدم حاليًا مع: ${namesOf(targetRiderIds)}`,
+          `كرت التشغيل رقم ${newCardNumber} هيبقى عليه ${onNewRows.length + scopeRows.length} (الحد الأقصى 3 على الكرت الأساسي والإضافي مع بعض) — مستخدم حاليًا مع: ${namesOf([...new Set(onNewRows.map((r) => r.rider_id))])}`,
         );
       }
-      if (targetRiderIds.length > 0) {
-        const groupArea = riderById.get(groupRiderIds[0])?.area?.trim() || "بدون منطقة";
-        const mismatched = targetRiderIds.filter(
+      if (onNewIds.length > 0) {
+        const groupArea = riderById.get(movingIds[0])?.area?.trim() || "بدون منطقة";
+        const mismatched = onNewIds.filter(
           (id) => (riderById.get(id)?.area?.trim() || "بدون منطقة") !== groupArea,
         );
         if (mismatched.length > 0) {
@@ -553,18 +626,21 @@ export const updateOperatingCardGroup = createServerFn({ method: "POST" })
       }
     }
 
-    const { data: updated, error } = await byTarget(
-      supabase
-        .from("rider_documents")
-        .update({
-          plate_number: plateNumber,
-          expiry_date: data.expiryDate,
-          ...(isRenumbering ? { card_number: newCardNumber } : {}),
-        })
-        .eq("company_id", companyId)
-        .eq("card_number", data.cardNumber),
-      data.target,
-    ).select("id");
+    // Written through the caller's own client so RLS (a staff member's
+    // allowed areas) still applies, limited to exactly the rows above.
+    const { data: updated, error } = await supabase
+      .from("rider_documents")
+      .update({
+        plate_number: plateNumber,
+        expiry_date: data.expiryDate,
+        ...(isRenumbering ? { card_number: newCardNumber } : {}),
+      })
+      .eq("company_id", companyId)
+      .in(
+        "id",
+        scopeRows.map((r) => r.id),
+      )
+      .select("id");
     if (error) throw new Error(error.message);
     if (!updated || updated.length === 0) throw new Error("رقم الكرت ده مش مرتبط بأي مندوب");
 
@@ -691,7 +767,7 @@ export const removeRiderFromOperatingCard = createServerFn({ method: "POST" })
     const { data: existing } = await byTarget(
       supabase
         .from("rider_documents")
-        .select("id, storage_path, card_number")
+        .select("id, storage_path, file_name, card_number, plate_number, expiry_date")
         .eq("rider_id", data.riderId)
         .eq("company_id", companyId),
       data.target,
@@ -703,7 +779,33 @@ export const removeRiderFromOperatingCard = createServerFn({ method: "POST" })
     const { error } = await supabase.from("rider_documents").delete().eq("id", existing.id);
     if (error) throw new Error(error.message);
 
-    if (existing.storage_path) {
+    // The card's last rider just left: keep the card itself (number, plate,
+    // expiry, file) in the unassigned-cards list instead of losing it, so it
+    // can be handed to someone else later.
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { count: remaining } = await supabaseAdmin
+      .from("rider_documents")
+      .select("id", { count: "exact", head: true })
+      .eq("company_id", companyId)
+      .eq("card_number", data.cardNumber);
+    let keptInStock = false;
+    if ((remaining ?? 0) === 0) {
+      const { error: stockErr } = await stockTable(supabaseAdmin).upsert(
+        {
+          company_id: companyId,
+          card_number: data.cardNumber,
+          plate_number: existing.plate_number,
+          expiry_date: existing.expiry_date,
+          storage_path: existing.storage_path,
+          file_name: existing.file_name,
+          created_by: userId,
+        },
+        { onConflict: "company_id,card_number" },
+      );
+      keptInStock = !stockErr;
+    }
+
+    if (existing.storage_path && !keptInStock) {
       await deleteDocumentFileIfOrphaned(supabase, companyId, existing.storage_path, existing.id);
     }
 
@@ -790,6 +892,19 @@ export const addRiderToOperatingCard = createServerFn({ method: "POST" })
     );
     const groupRow = groupRowResult.data;
 
+    // The card's first rider: its details come from the unassigned-cards
+    // list (where it was registered without anyone on it) instead.
+    let stock: StockRow | null = null;
+    if (!groupRow || groupRow.length === 0) {
+      const { data: stockRow } = await stockTable(supabaseAdmin)
+        .select(STOCK_COLUMNS)
+        .eq("company_id", companyId)
+        .eq("card_number", data.cardNumber)
+        .maybeSingle();
+      stock = (stockRow as StockRow | null) ?? null;
+    }
+    const source = groupRow?.[0] ?? stock;
+
     const { error } = await supabase.from("rider_documents").upsert(
       {
         company_id: companyId,
@@ -797,15 +912,19 @@ export const addRiderToOperatingCard = createServerFn({ method: "POST" })
         doc_type: riderDocType,
         label: isFixedTarget(data.target) ? null : data.target.label,
         card_number: data.cardNumber,
-        storage_path: groupRow?.[0]?.storage_path ?? null,
-        file_name: groupRow?.[0]?.file_name ?? null,
-        expiry_date: groupRow?.[0]?.expiry_date ?? null,
-        plate_number: groupRow?.[0]?.plate_number ?? null,
+        storage_path: source?.storage_path ?? null,
+        file_name: source?.file_name ?? null,
+        expiry_date: source?.expiry_date ?? null,
+        plate_number: source?.plate_number ?? null,
         uploaded_at: groupRow?.[0]?.uploaded_at ?? new Date().toISOString(),
       },
       { onConflict: "rider_id,doc_type" },
     );
     if (error) throw new Error(error.message);
+
+    if (stock) {
+      await stockTable(supabaseAdmin).delete().eq("id", stock.id);
+    }
 
     // The group's form isn't keyed by card_number — it's just another
     // rider_documents row (doc_type vehicle_registration), one per rider
@@ -919,4 +1038,442 @@ export const uploadOperatingCardForm = createServerFn({ method: "POST" })
     }
 
     return { ok: true, updated: validRiderIds.size };
+  });
+
+// ============================================================
+// Unassigned cards (operating_card_stock).
+//
+// A card registered with its number, plate, expiry and file but nobody on it
+// yet. Its first rider (addRiderToOperatingCard, or a bulk sheet) takes over
+// its details and it leaves this list; removing a card's last rider puts it
+// back here. The table is only reachable through these functions (service
+// role, RLS on with no policies), so every one of them checks the caller's
+// company, the plan and the operating-cards permission first.
+// ============================================================
+
+interface StockRow {
+  id: string;
+  card_number: string;
+  label: string | null;
+  plate_number: string | null;
+  expiry_date: string | null;
+  storage_path: string | null;
+  file_name: string | null;
+  created_at: string;
+}
+const STOCK_COLUMNS =
+  "id, card_number, label, plate_number, expiry_date, storage_path, file_name, created_at";
+
+// Not in the generated Supabase types yet, so kept untyped in one place.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function stockTable(supabaseAdmin: any): any {
+  return supabaseAdmin.from("operating_card_stock");
+}
+
+async function resolveStockCompany(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  userId: string,
+  write: boolean,
+  extra?: "delete",
+) {
+  const companyId = await resolveDocumentsCompany(supabase, userId, write);
+  await assertOperatingCardsAccess(supabase, userId, extra);
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data: company } = await supabaseAdmin
+    .from("companies")
+    .select("plan_operating_cards_access")
+    .eq("id", companyId)
+    .maybeSingle();
+  if (company && company.plan_operating_cards_access === false) {
+    throw new Error("غير مصرح: باقة الشركة لا تتيح كروت التشغيل");
+  }
+  return { companyId, supabaseAdmin };
+}
+
+// Removes a stored file only once no rider document still points at it.
+async function removeStockFileIfUnused(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabaseAdmin: any,
+  companyId: string,
+  storagePath: string | null,
+) {
+  if (!storagePath) return;
+  const { count } = await supabaseAdmin
+    .from("rider_documents")
+    .select("id", { count: "exact", head: true })
+    .eq("company_id", companyId)
+    .eq("storage_path", storagePath);
+  if ((count ?? 0) === 0) {
+    await supabaseAdmin.storage.from("rider-documents").remove([storagePath]);
+  }
+}
+
+async function assertCardNumberFree(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabaseAdmin: any,
+  companyId: string,
+  cardNumber: string,
+) {
+  const { count } = await supabaseAdmin
+    .from("rider_documents")
+    .select("id", { count: "exact", head: true })
+    .eq("company_id", companyId)
+    .eq("card_number", cardNumber);
+  if ((count ?? 0) > 0) {
+    const { data: holders } = await supabaseAdmin
+      .from("rider_documents")
+      .select("riders(rider_name)")
+      .eq("company_id", companyId)
+      .eq("card_number", cardNumber);
+    const names = [
+      ...new Set(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (holders ?? []).map((h: any) => h.riders?.rider_name?.trim() || "مندوب بدون اسم"),
+      ),
+    ].join("، ");
+    throw new Error(`كرت التشغيل رقم ${cardNumber} موجود بالفعل مع: ${names}`);
+  }
+  const { data: inStock } = await stockTable(supabaseAdmin)
+    .select("id")
+    .eq("company_id", companyId)
+    .eq("card_number", cardNumber)
+    .maybeSingle();
+  if (inStock) throw new Error(`كرت التشغيل رقم ${cardNumber} موجود بالفعل في الكروت غير الموزعة`);
+}
+
+// Called after riders were put on these card numbers some other way (a bulk
+// sheet): any of them still sitting in the unassigned list hands its file,
+// plate and expiry to those riders (only where they have none) and leaves it.
+async function absorbStockCards(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabaseAdmin: any,
+  companyId: string,
+  cardNumbers: string[],
+) {
+  if (cardNumbers.length === 0) return;
+  const { data: stockRows, error } = await stockTable(supabaseAdmin)
+    .select(STOCK_COLUMNS)
+    .eq("company_id", companyId)
+    .in("card_number", cardNumbers);
+  if (error || !stockRows) return;
+  for (const s of stockRows as StockRow[]) {
+    const fill = async (column: string, value: Record<string, unknown>) => {
+      await supabaseAdmin
+        .from("rider_documents")
+        .update(value)
+        .eq("company_id", companyId)
+        .eq("card_number", s.card_number)
+        .is(column, null);
+    };
+    if (s.storage_path) {
+      await fill("storage_path", { storage_path: s.storage_path, file_name: s.file_name });
+    }
+    if (s.expiry_date) await fill("expiry_date", { expiry_date: s.expiry_date });
+    if (s.plate_number) await fill("plate_number", { plate_number: s.plate_number });
+    await stockTable(supabaseAdmin).delete().eq("id", s.id);
+  }
+}
+
+export const listOperatingCardStock = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { supabase, userId } = context;
+    const { companyId, supabaseAdmin } = await resolveStockCompany(supabase, userId, false);
+    const { data, error } = await stockTable(supabaseAdmin)
+      .select(STOCK_COLUMNS)
+      .eq("company_id", companyId)
+      .order("card_number", { ascending: true });
+    // Table not there yet (migration still pending): just no unassigned cards.
+    if (error) return [] as StockRow[];
+    return (data ?? []) as StockRow[];
+  });
+
+const StockCreateInput = z.object({
+  cardNumber: z.string().trim().min(1),
+  // null = the main operating card, otherwise an extra card type's name.
+  label: z
+    .string()
+    .trim()
+    .max(100)
+    .refine(
+      looksLikeOperatingCardLabel,
+      `اسم الكرت المخصص لازم يبدأ بـ "${OPERATING_CARD_LABEL_PREFIX}" أو "${OPERATING_CARD_LABEL_PREFIX_EN}"`,
+    )
+    .nullable()
+    .optional(),
+  plateNumber: z.string().trim().min(1).max(20),
+  expiryDate: z.string(),
+  storagePath: z.string().min(1),
+  fileName: z.string().min(1),
+});
+
+export const createOperatingCardStock = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) => StockCreateInput.parse(d))
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const { companyId, supabaseAdmin } = await resolveStockCompany(supabase, userId, true);
+
+    if (!isValidOperatingCardNumber(data.cardNumber)) {
+      throw new Error(`رقم كرت التشغيل لازم يكون بالشكل ${OPERATING_CARD_NUMBER_FORMAT} بالظبط`);
+    }
+    if (!isValidExpiryDate(data.expiryDate)) throw new Error("تاريخ الانتهاء غير صحيح");
+    // The browser uploaded the file just before this call; it has to be in
+    // this company's own folder.
+    if (!data.storagePath.startsWith(`${companyId}/`)) throw new Error("مسار الملف غير صحيح");
+
+    await assertCardNumberFree(supabaseAdmin, companyId, data.cardNumber);
+
+    const { error } = await stockTable(supabaseAdmin).insert({
+      company_id: companyId,
+      card_number: data.cardNumber,
+      label: data.label?.trim() || null,
+      plate_number: data.plateNumber,
+      expiry_date: data.expiryDate,
+      storage_path: data.storagePath,
+      file_name: data.fileName,
+      created_by: userId,
+    });
+    if (error) {
+      if (error.code === "23505") {
+        throw new Error(`كرت التشغيل رقم ${data.cardNumber} موجود بالفعل في الكروت غير الموزعة`);
+      }
+      if (error.code === "42P01" || error.code === "PGRST205") {
+        throw new Error("الخاصية دي لسه بتتفعل على قاعدة البيانات، جرّب كمان شوية");
+      }
+      throw new Error(error.message);
+    }
+    return { ok: true };
+  });
+
+const StockUpdateInput = z.object({
+  cardNumber: z.string().trim().min(1),
+  newCardNumber: z.string().trim().nullable().optional(),
+  plateNumber: z.string().trim().min(1).max(20),
+  expiryDate: z.string(),
+  storagePath: z.string().min(1).nullable().optional(),
+  fileName: z.string().min(1).nullable().optional(),
+});
+
+export const updateOperatingCardStock = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) => StockUpdateInput.parse(d))
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const { companyId, supabaseAdmin } = await resolveStockCompany(supabase, userId, true);
+
+    if (!isValidExpiryDate(data.expiryDate)) throw new Error("تاريخ الانتهاء غير صحيح");
+    const { data: currentRaw } = await stockTable(supabaseAdmin)
+      .select(STOCK_COLUMNS)
+      .eq("company_id", companyId)
+      .eq("card_number", data.cardNumber)
+      .maybeSingle();
+    const current = currentRaw as StockRow | null;
+    if (!current) throw new Error("الكرت غير موجود");
+
+    const newCardNumber = data.newCardNumber?.trim() || null;
+    const renumber = !!newCardNumber && newCardNumber !== data.cardNumber;
+    if (renumber) {
+      if (!isValidOperatingCardNumber(newCardNumber!)) {
+        throw new Error(`رقم كرت التشغيل لازم يكون بالشكل ${OPERATING_CARD_NUMBER_FORMAT} بالظبط`);
+      }
+      await assertCardNumberFree(supabaseAdmin, companyId, newCardNumber!);
+    }
+    if (data.storagePath && !data.storagePath.startsWith(`${companyId}/`)) {
+      throw new Error("مسار الملف غير صحيح");
+    }
+
+    const { error } = await stockTable(supabaseAdmin)
+      .update({
+        plate_number: data.plateNumber,
+        expiry_date: data.expiryDate,
+        ...(renumber ? { card_number: newCardNumber } : {}),
+        ...(data.storagePath ? { storage_path: data.storagePath, file_name: data.fileName } : {}),
+      })
+      .eq("id", current.id);
+    if (error) throw new Error(error.message);
+
+    if (data.storagePath && current.storage_path && current.storage_path !== data.storagePath) {
+      await removeStockFileIfUnused(supabaseAdmin, companyId, current.storage_path);
+    }
+    return { ok: true };
+  });
+
+export const deleteOperatingCardStock = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) => z.object({ cardNumber: z.string().trim().min(1) }).parse(d))
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const { companyId, supabaseAdmin } = await resolveStockCompany(
+      supabase,
+      userId,
+      true,
+      "delete",
+    );
+    const { data: deleted, error } = await stockTable(supabaseAdmin)
+      .delete()
+      .eq("company_id", companyId)
+      .eq("card_number", data.cardNumber)
+      .select("storage_path");
+    if (error) throw new Error(error.message);
+    if (!deleted || deleted.length === 0) throw new Error("الكرت غير موجود");
+    await removeStockFileIfUnused(supabaseAdmin, companyId, deleted[0].storage_path);
+    return { ok: true };
+  });
+
+export const getOperatingCardStockFileUrl = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z.object({ cardNumber: z.string().trim().min(1), preview: z.boolean().optional() }).parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const { companyId, supabaseAdmin } = await resolveStockCompany(supabase, userId, false);
+    const { data: row } = await stockTable(supabaseAdmin)
+      .select("storage_path, file_name")
+      .eq("company_id", companyId)
+      .eq("card_number", data.cardNumber)
+      .maybeSingle();
+    if (!row?.storage_path) throw new Error("الكرت ده مفيهوش ملف");
+    const { data: signed, error } = await supabaseAdmin.storage
+      .from("rider-documents")
+      .createSignedUrl(
+        row.storage_path,
+        60 * 5,
+        data.preview ? undefined : { download: row.file_name ?? undefined },
+      );
+    if (error || !signed) throw new Error(error?.message ?? "تعذر فتح الملف");
+    return { url: signed.signedUrl };
+  });
+
+// ============================================================
+// Unify extra card type names.
+//
+// The same physical extra card ended up under several names ("كرت تشغيل
+// الدمام", "كرت تشغيل كيتا", ...). This renames all of them to one name in
+// one go. A rider who had more than one of the merged names on the SAME card
+// number keeps a single document (the one with a file, newest first); a
+// rider holding them on DIFFERENT card numbers would end up with two
+// documents of the same type, so the whole merge is refused and those riders
+// are named, so nothing is lost silently. Company admins only.
+// ============================================================
+const MergeLabelsInput = z.object({
+  fromLabels: z.array(z.string().trim().min(1).max(100)).min(1).max(50),
+  toLabel: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .refine(
+      looksLikeOperatingCardLabel,
+      `اسم الكرت لازم يبدأ بـ "${OPERATING_CARD_LABEL_PREFIX}" أو "${OPERATING_CARD_LABEL_PREFIX_EN}"`,
+    ),
+});
+
+export const mergeOperatingCardLabels = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) => MergeLabelsInput.parse(d))
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const companyId = await resolveDocumentsCompany(supabase, userId, true);
+    await assertOperatingCardsAccess(supabase, userId);
+    const { data: role } = await supabase.rpc("get_member_role", { _user_id: userId });
+    if (role === "user") throw new Error("غير مصرح: توحيد أسماء الكروت لأدمن الشركة بس");
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const toLabel = data.toLabel.trim();
+    const labels = [...new Set([...data.fromLabels.map((l) => l.trim()), toLabel])];
+    for (const l of labels) {
+      if (!looksLikeOperatingCardLabel(l)) throw new Error(`"${l}" مش اسم كرت تشغيل`);
+    }
+
+    const rows = await fetchAllRows<{
+      id: string;
+      rider_id: string;
+      label: string | null;
+      card_number: string | null;
+      storage_path: string | null;
+      uploaded_at: string | null;
+    }>(({ from, to }) =>
+      supabaseAdmin
+        .from("rider_documents")
+        .select("id, rider_id, label, card_number, storage_path, uploaded_at")
+        .eq("company_id", companyId)
+        .in("label", labels)
+        .order("id", { ascending: true })
+        .range(from, to),
+    );
+
+    const byRider = new Map<string, typeof rows>();
+    for (const r of rows) {
+      const list = byRider.get(r.rider_id) ?? [];
+      list.push(r);
+      byRider.set(r.rider_id, list);
+    }
+
+    const conflicts: string[] = [];
+    const toDelete: typeof rows = [];
+    for (const [riderId, list] of byRider) {
+      if (list.length < 2) continue;
+      const numbers = new Set(list.map((r) => r.card_number?.trim() || ""));
+      if (numbers.size > 1) {
+        conflicts.push(riderId);
+        continue;
+      }
+      // Same card number twice: keep the one with a file (newest), drop the rest.
+      const keep = [...list].sort(
+        (a, b) =>
+          Number(!!b.storage_path) - Number(!!a.storage_path) ||
+          (b.uploaded_at ?? "").localeCompare(a.uploaded_at ?? ""),
+      )[0];
+      for (const r of list) if (r.id !== keep.id) toDelete.push(r);
+    }
+
+    if (conflicts.length > 0) {
+      const { data: namesRaw } = await supabaseAdmin
+        .from("riders")
+        .select("id, rider_name")
+        .in("id", conflicts);
+      const details = conflicts.map((id) => {
+        const name =
+          (namesRaw ?? []).find((n) => n.id === id)?.rider_name?.trim() || "مندوب بدون اسم";
+        const numbers = (byRider.get(id) ?? [])
+          .map((r) => `${r.label}: ${r.card_number ?? "بدون رقم"}`)
+          .join(" / ");
+        return `${name} (${numbers})`;
+      });
+      throw new Error(
+        `مينفعش التوحيد — المناديب دول عليهم كروت إضافية بأرقام مختلفة، شيل الزيادة الأول:\n${details.join("\n")}`,
+      );
+    }
+
+    for (const r of toDelete) {
+      const { error } = await supabaseAdmin.from("rider_documents").delete().eq("id", r.id);
+      if (error) throw new Error(error.message);
+      if (r.storage_path) {
+        await deleteDocumentFileIfOrphaned(supabaseAdmin, companyId, r.storage_path, r.id);
+      }
+    }
+
+    const renameIds = rows
+      .filter((r) => r.label !== toLabel && !toDelete.some((d) => d.id === r.id))
+      .map((r) => r.id);
+    const CHUNK = 200;
+    for (let i = 0; i < renameIds.length; i += CHUNK) {
+      const { error } = await supabaseAdmin
+        .from("rider_documents")
+        .update({ label: toLabel })
+        .eq("company_id", companyId)
+        .in("id", renameIds.slice(i, i + CHUNK));
+      if (error) throw new Error(error.message);
+    }
+
+    // Unassigned cards registered under one of the old names follow too.
+    await stockTable(supabaseAdmin)
+      .update({ label: toLabel })
+      .eq("company_id", companyId)
+      .in("label", labels);
+
+    return { renamed: renameIds.length, removedDuplicates: toDelete.length };
   });

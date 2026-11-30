@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
+import { listCustomOperatingCardLabels } from "@/lib/operating-cards.functions";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -554,7 +555,23 @@ function AddCustomDocument({
   const [plateNumber, setPlateNumber] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
+  // Operating-card types already in use in the company ("كرت تشغيل ..."),
+  // so the same card isn't created under a slightly different name each
+  // time — pick one, or type a new name if it isn't there.
+  const customLabelsFn = useServerFn(listCustomOperatingCardLabels);
+  const cardLabelsQuery = useQuery({
+    queryKey: ["operating-card-custom-labels"],
+    queryFn: () => customLabelsFn(),
+    enabled: open,
+    retry: false,
+  });
+  const existingCardLabels = cardLabelsQuery.data ?? [];
+  const normalizeLabel = (v: string) => v.trim().replace(/\s+/g, " ").toLowerCase();
+  const matchingCardLabel =
+    existingCardLabels.find((l) => normalizeLabel(l) === normalizeLabel(label)) ?? null;
+
   const isOperatingCard = looksLikeOperatingCardLabel(label);
+  const isNewCardType = isOperatingCard && !matchingCardLabel && existingCardLabels.length > 0;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -576,7 +593,8 @@ function AddCustomDocument({
       file,
       needsExpiry ? expiryDate : null,
       isOperatingCard ? cardNumber.trim() : null,
-      label.trim(),
+      // Same spelling as the existing card type when it's the same name.
+      matchingCardLabel ?? label.trim(),
       isOperatingCard ? plateNumber.trim() || null : null,
       needsExpiry,
     );
@@ -609,6 +627,29 @@ function AddCustomDocument({
 
   return (
     <form onSubmit={submit} className="space-y-2 rounded-lg border border-dashed p-3">
+      {existingCardLabels.length > 0 && (
+        <div className="space-y-1">
+          <Label className="text-xs">{t("documents.existingCardTypeLabel")}</Label>
+          <Select
+            value={matchingCardLabel ?? ""}
+            onValueChange={(v) => {
+              setLabel(v);
+              setNeedsExpiry(true);
+            }}
+          >
+            <SelectTrigger>
+              <SelectValue placeholder={t("documents.existingCardTypePlaceholder")} />
+            </SelectTrigger>
+            <SelectContent>
+              {existingCardLabels.map((l) => (
+                <SelectItem key={l} value={l}>
+                  {l}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
       <div className="space-y-1">
         <Label className="text-xs">{t("documents.customLabelLabel")}</Label>
         <Input
@@ -617,6 +658,11 @@ function AddCustomDocument({
           placeholder={t("documents.customLabelPlaceholder")}
         />
         <p className="text-[11px] text-muted-foreground">{t("documents.customCardHint")}</p>
+        {isNewCardType && (
+          <p className="text-[11px] font-medium text-amber-600">
+            {t("documents.newCardTypeWarning")}
+          </p>
+        )}
       </div>
       {isOperatingCard && (
         <div className="space-y-1">
