@@ -19,7 +19,6 @@ import { PwaInstallButton } from "@/components/pwa-install-button";
 import { clearAppBadge } from "@/lib/app-badge";
 
 import appCss from "../styles.css?url";
-import { reportLovableError } from "../lib/lovable-error-reporting";
 
 function NotFoundComponent() {
   const { t } = useLanguage();
@@ -46,7 +45,7 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
   const router = useRouter();
   const { t } = useLanguage();
   useEffect(() => {
-    reportLovableError(error, { boundary: "tanstack_root_error_component" });
+    console.error("Unhandled page error", error);
   }, [error]);
 
   return (

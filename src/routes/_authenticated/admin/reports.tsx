@@ -406,19 +406,20 @@ function AdminReports() {
   // uploaded separately doesn't just show as 30 flat rows stacked on top of
   // each other — reportsQuery is already sorted newest-first, so building
   // this with a Map preserves that order for the groups themselves too.
+  const dayReports = reportsQuery.data;
   const monthGroups = useMemo(() => {
     const map = new Map<
       string,
-      { key: string; month: number; year: number; reports: NonNullable<typeof reportsQuery.data> }
+      { key: string; month: number; year: number; reports: NonNullable<typeof dayReports> }
     >();
-    for (const r of reportsQuery.data ?? []) {
+    for (const r of dayReports ?? []) {
       const key = `${r.year}-${r.month}`;
       const g = map.get(key);
       if (g) g.reports.push(r);
       else map.set(key, { key, month: r.month, year: r.year, reports: [r] });
     }
     return [...map.values()];
-  }, [reportsQuery.data]);
+  }, [dayReports]);
 
   // Collapsed, not expanded, is what's tracked — so every month starts
   // expanded (empty set) without needing to wait for the query to resolve
