@@ -41,10 +41,39 @@ function NotFoundComponent() {
   );
 }
 
+// After a new version is deployed, a tab that was already open still asks
+// for the old version's page files, which no longer exist. Reload once to
+// pick up the new version instead of showing an error — at most once a
+// minute, so a genuinely broken network can't cause a reload loop.
+const STALE_RELOAD_KEY = "staleChunkReloadAt";
+function isStaleChunkError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /dynamically imported module|Importing a module script failed|error loading dynamically|Failed to fetch dynamically/i.test(
+    message,
+  );
+}
+function reloadForNewVersion(): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(STALE_RELOAD_KEY) ?? 0);
+    if (Date.now() - last < 60_000) return false;
+    sessionStorage.setItem(STALE_RELOAD_KEY, String(Date.now()));
+  } catch {
+    // Storage unavailable — still reload once.
+  }
+  window.location.reload();
+  return true;
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("vite:preloadError", (event) => {
+    if (reloadForNewVersion()) event.preventDefault();
+  });
+}
+
 function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
   const router = useRouter();
   const { t } = useLanguage();
   useEffect(() => {
+    if (isStaleChunkError(error) && reloadForNewVersion()) return;
     console.error("Unhandled page error", error);
   }, [error]);
 
