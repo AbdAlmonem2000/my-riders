@@ -234,12 +234,16 @@ function fileDocTypeFor(group: CardGroup): string {
   return group.riders.find((r) => r.riderId === group.fileRiderId)?.docType ?? group.docType;
 }
 
-const STATUS_FILTERS: { value: "all" | DocStatus; key: TranslationKey }[] = [
+// "unassigned" = registered cards nobody is on yet.
+type StatusFilter = "all" | DocStatus | "unassigned";
+
+const STATUS_FILTERS: { value: StatusFilter; key: TranslationKey }[] = [
   { value: "all", key: "documents.filterAll" },
   { value: "expired", key: "documents.statusExpired" },
   { value: "warning", key: "documents.statusWarning" },
   { value: "ok", key: "documents.statusOk" },
   { value: "missing", key: "documents.statusMissing" },
+  { value: "unassigned", key: "operatingCards.unassignedBadge" },
 ];
 
 function docTypeKey(dt: string): TranslationKey {
@@ -1395,7 +1399,7 @@ function AdminOperatingCards() {
     [rows],
   );
 
-  const [statusFilter, setStatusFilter] = useState<"all" | DocStatus>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const filteredRows = useMemo(() => {
     let result = rows;
     const q = search.trim().toLowerCase();
@@ -1415,7 +1419,9 @@ function AdminOperatingCards() {
     if (areaFilter.size > 0) {
       result = result.filter((g) => g.riders.some((r) => areaFilter.has(r.area?.trim() || "")));
     }
-    if (statusFilter !== "all") {
+    if (statusFilter === "unassigned") {
+      result = result.filter((g) => g.riders.length === 0);
+    } else if (statusFilter !== "all") {
       result = result.filter((g) => g.status === statusFilter);
     }
     return result;
@@ -1726,10 +1732,7 @@ function AdminOperatingCards() {
                 className="ps-9"
               />
             </div>
-            <Select
-              value={statusFilter}
-              onValueChange={(v) => setStatusFilter(v as "all" | DocStatus)}
-            >
+            <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
               <SelectTrigger className="sm:w-52">
                 <SelectValue />
               </SelectTrigger>
