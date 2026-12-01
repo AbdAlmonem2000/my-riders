@@ -105,37 +105,9 @@ export async function assertOperatingCardAssignment(
 ) {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-  // The limit is 3 places on a card NUMBER as a whole: the main card slot
-  // and every extra "كرت تشغيل ..." document on the same number count
-  // together, one place per document — the same person on both the main
-  // card and an extra one takes two places. Re-saving a rider's own existing
-  // document for this card (a new file, a fixed date) doesn't take a new
-  // place. A card that already has more than 3 (older data) is left as it
-  // is, but nothing new can be added to it until it's back under the limit.
-  const isOwnSlot = (r: { rider_id: string; doc_type: string; label: string | null }) =>
-    r.rider_id === riderId &&
-    (!OPERATING_CARD_TYPES.has(docType) && looksLikeOperatingCardLabel(label)
-      ? r.label?.trim() === label!.trim()
-      : r.doc_type === docType);
-  const { data: onNumberRaw } = await supabaseAdmin
-    .from("rider_documents")
-    .select("rider_id, doc_type, label")
-    .eq("company_id", companyId)
-    .eq("card_number", cardNumber);
-  const onNumber = (onNumberRaw ?? []).filter((r) => isOperatingCardDocType(r.doc_type, r.label));
-  const otherPlaces = onNumber.filter((r) => !isOwnSlot(r));
-  if (!onNumber.some(isOwnSlot) && otherPlaces.length >= 3) {
-    const ids = [...new Set(otherPlaces.map((r) => r.rider_id))];
-    const { data: namesRaw } = await supabaseAdmin
-      .from("riders")
-      .select("rider_name")
-      .in("id", ids);
-    const names = (namesRaw ?? []).map((r) => r.rider_name?.trim() || "مندوب بدون اسم").join("، ");
-    throw new Error(
-      `كرت التشغيل رقم ${cardNumber} وصل للحد الأقصى (3 على الكرت الأساسي والإضافي مع بعض) — مستخدم حاليًا مع: ${names}`,
-    );
-  }
-
+  // No limit on how many riders share a card number — a card with more
+  // than 3 (main + extra types together) is only flagged in red on the
+  // Operating Cards page. Riders on the same card must still share an area.
   const isCustomCardGroup =
     !OPERATING_CARD_TYPES.has(docType) && looksLikeOperatingCardLabel(label);
   let sameCardQuery = supabaseAdmin

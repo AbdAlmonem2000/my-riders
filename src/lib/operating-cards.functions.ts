@@ -297,29 +297,6 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
     );
     const riderById = new Map((ridersRaw ?? []).map((r) => [r.id, r]));
 
-    // Every operating-card row of every type (main slot + extra "كرت تشغيل
-    // ..." documents) — the 3-rider limit counts the card number as a whole.
-    const allCardRows = (
-      await fetchAllRows<{
-        rider_id: string;
-        card_number: string | null;
-        doc_type: string;
-        label: string | null;
-      }>(({ from, to }) =>
-        supabaseAdmin
-          .from("rider_documents")
-          .select("rider_id, card_number, doc_type, label")
-          .eq("company_id", companyId)
-          .not("card_number", "is", null)
-          .order("id", { ascending: true })
-          .range(from, to),
-      )
-    ).filter((r) => isOperatingCardDocType(r.doc_type, r.label));
-    const isTargetRow = (r: { doc_type: string; label: string | null }) =>
-      isFixedTarget(data.target)
-        ? r.doc_type === data.target.docType
-        : r.label?.trim() === data.target.label;
-
     // A rider moving to a different card in this same sheet no longer
     // counts toward their old card's group.
     const newCardByRider = new Map(resolved.map((r) => [r.riderId, r.cardNumber]));
@@ -349,45 +326,6 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
       });
 
       const firstRowForCard = resolved.find((r) => r.cardNumber === cardNumber)!.rowNumber;
-
-      // Places on this number before and after the sheet, every type
-      // together (main + extra documents), one per document — the same person
-      // on two types takes two places. A rider's existing place of this
-      // sheet's type is replaced, not added to; one leaving for another card
-      // of this type no longer counts here.
-      const placeKey = (riderId: string, slot: string) => `${riderId}|${slot}`;
-      const slotOf = (r: { doc_type: string; label: string | null }) =>
-        looksLikeOperatingCardLabel(r.label) ? `label:${r.label!.trim()}` : r.doc_type;
-      const targetSlot = isFixedTarget(data.target)
-        ? data.target.docType
-        : `label:${data.target.label.trim()}`;
-      const placesBefore = new Set<string>();
-      for (const e of allCardRows) {
-        if (e.card_number !== cardNumber) continue;
-        placesBefore.add(placeKey(e.rider_id, slotOf(e)));
-      }
-      const placesAfter = new Set<string>();
-      for (const e of allCardRows) {
-        if (e.card_number !== cardNumber) continue;
-        const movingTo = newCardByRider.get(e.rider_id);
-        if (isTargetRow(e) && movingTo && movingTo !== cardNumber) continue;
-        placesAfter.add(placeKey(e.rider_id, slotOf(e)));
-      }
-      for (const r of resolved) {
-        if (r.cardNumber === cardNumber) placesAfter.add(placeKey(r.riderId, targetSlot));
-      }
-      // More than 3 already (older data) is left alone as long as the sheet
-      // doesn't add a place to it.
-      if (placesAfter.size > 3 && placesAfter.size > placesBefore.size) {
-        const names = [...new Set([...placesAfter].map((k) => k.split("|")[0]))]
-          .map((id) => riderById.get(id)?.rider_name?.trim() || "مندوب بدون اسم")
-          .join("، ");
-        groupErrors.push({
-          rowNumber: firstRowForCard,
-          message: `كرت التشغيل رقم ${cardNumber} هيبقى عليه ${placesAfter.size} (الحد الأقصى 3 على الكرت الأساسي والإضافي مع بعض) — ${names}`,
-        });
-        continue;
-      }
 
       const areas = new Set(members.map((m) => m.area));
       if (areas.size > 1) {
@@ -604,14 +542,6 @@ export const updateOperatingCardGroup = createServerFn({ method: "POST" })
       const namesOf = (ids: string[]) =>
         ids.map((id) => riderById.get(id)?.rider_name?.trim() || "مندوب بدون اسم").join("، ");
 
-      // The limit is 3 people on a card number, main + extra together. A
-      // card that already has more (older data) can still be renumbered
-      // onto a free number — it just can't be merged into another card.
-      if (onNewRows.length > 0 && onNewRows.length + scopeRows.length > 3) {
-        throw new Error(
-          `كرت التشغيل رقم ${newCardNumber} هيبقى عليه ${onNewRows.length + scopeRows.length} (الحد الأقصى 3 على الكرت الأساسي والإضافي مع بعض) — مستخدم حاليًا مع: ${namesOf([...new Set(onNewRows.map((r) => r.rider_id))])}`,
-        );
-      }
       if (onNewIds.length > 0) {
         const groupArea = riderById.get(movingIds[0])?.area?.trim() || "بدون منطقة";
         const mismatched = onNewIds.filter(
@@ -1371,135 +1301,4 @@ export const getOperatingCardStockFileUrl = createServerFn({ method: "POST" })
       );
     if (error || !signed) throw new Error(error?.message ?? "تعذر فتح الملف");
     return { url: signed.signedUrl };
-  });
-
-// ============================================================
-// Unify extra card type names.
-//
-// The same physical extra card ended up under several names ("كرت تشغيل
-// الدمام", "كرت تشغيل كيتا", ...). This renames all of them to one name in
-// one go. A rider who had more than one of the merged names on the SAME card
-// number keeps a single document (the one with a file, newest first); a
-// rider holding them on DIFFERENT card numbers would end up with two
-// documents of the same type, so the whole merge is refused and those riders
-// are named, so nothing is lost silently. Company admins only.
-// ============================================================
-const MergeLabelsInput = z.object({
-  fromLabels: z.array(z.string().trim().min(1).max(100)).min(1).max(50),
-  toLabel: z
-    .string()
-    .trim()
-    .min(1)
-    .max(100)
-    .refine(
-      looksLikeOperatingCardLabel,
-      `اسم الكرت لازم يبدأ بـ "${OPERATING_CARD_LABEL_PREFIX}" أو "${OPERATING_CARD_LABEL_PREFIX_EN}"`,
-    ),
-});
-
-export const mergeOperatingCardLabels = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => MergeLabelsInput.parse(d))
-  .handler(async ({ data, context }) => {
-    const { supabase, userId } = context;
-    const companyId = await resolveDocumentsCompany(supabase, userId, true);
-    await assertOperatingCardsAccess(supabase, userId);
-    const { data: role } = await supabase.rpc("get_member_role", { _user_id: userId });
-    if (role === "user") throw new Error("غير مصرح: توحيد أسماء الكروت لأدمن الشركة بس");
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-
-    const toLabel = data.toLabel.trim();
-    const labels = [...new Set([...data.fromLabels.map((l) => l.trim()), toLabel])];
-    for (const l of labels) {
-      if (!looksLikeOperatingCardLabel(l)) throw new Error(`"${l}" مش اسم كرت تشغيل`);
-    }
-
-    const rows = await fetchAllRows<{
-      id: string;
-      rider_id: string;
-      label: string | null;
-      card_number: string | null;
-      storage_path: string | null;
-      uploaded_at: string | null;
-    }>(({ from, to }) =>
-      supabaseAdmin
-        .from("rider_documents")
-        .select("id, rider_id, label, card_number, storage_path, uploaded_at")
-        .eq("company_id", companyId)
-        .in("label", labels)
-        .order("id", { ascending: true })
-        .range(from, to),
-    );
-
-    const byRider = new Map<string, typeof rows>();
-    for (const r of rows) {
-      const list = byRider.get(r.rider_id) ?? [];
-      list.push(r);
-      byRider.set(r.rider_id, list);
-    }
-
-    const conflicts: string[] = [];
-    const toDelete: typeof rows = [];
-    for (const [riderId, list] of byRider) {
-      if (list.length < 2) continue;
-      const numbers = new Set(list.map((r) => r.card_number?.trim() || ""));
-      if (numbers.size > 1) {
-        conflicts.push(riderId);
-        continue;
-      }
-      // Same card number twice: keep the one with a file (newest), drop the rest.
-      const keep = [...list].sort(
-        (a, b) =>
-          Number(!!b.storage_path) - Number(!!a.storage_path) ||
-          (b.uploaded_at ?? "").localeCompare(a.uploaded_at ?? ""),
-      )[0];
-      for (const r of list) if (r.id !== keep.id) toDelete.push(r);
-    }
-
-    if (conflicts.length > 0) {
-      const { data: namesRaw } = await supabaseAdmin
-        .from("riders")
-        .select("id, rider_name")
-        .in("id", conflicts);
-      const details = conflicts.map((id) => {
-        const name =
-          (namesRaw ?? []).find((n) => n.id === id)?.rider_name?.trim() || "مندوب بدون اسم";
-        const numbers = (byRider.get(id) ?? [])
-          .map((r) => `${r.label}: ${r.card_number ?? "بدون رقم"}`)
-          .join(" / ");
-        return `${name} (${numbers})`;
-      });
-      throw new Error(
-        `مينفعش التوحيد — المناديب دول عليهم كروت إضافية بأرقام مختلفة، شيل الزيادة الأول:\n${details.join("\n")}`,
-      );
-    }
-
-    for (const r of toDelete) {
-      const { error } = await supabaseAdmin.from("rider_documents").delete().eq("id", r.id);
-      if (error) throw new Error(error.message);
-      if (r.storage_path) {
-        await deleteDocumentFileIfOrphaned(supabaseAdmin, companyId, r.storage_path, r.id);
-      }
-    }
-
-    const renameIds = rows
-      .filter((r) => r.label !== toLabel && !toDelete.some((d) => d.id === r.id))
-      .map((r) => r.id);
-    const CHUNK = 200;
-    for (let i = 0; i < renameIds.length; i += CHUNK) {
-      const { error } = await supabaseAdmin
-        .from("rider_documents")
-        .update({ label: toLabel })
-        .eq("company_id", companyId)
-        .in("id", renameIds.slice(i, i + CHUNK));
-      if (error) throw new Error(error.message);
-    }
-
-    // Unassigned cards registered under one of the old names follow too.
-    await stockTable(supabaseAdmin)
-      .update({ label: toLabel })
-      .eq("company_id", companyId)
-      .in("label", labels);
-
-    return { renamed: renameIds.length, removedDuplicates: toDelete.length };
   });

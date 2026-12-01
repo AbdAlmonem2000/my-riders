@@ -26,7 +26,6 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Checkbox } from "@/components/ui/checkbox";
 import { StatusBadge } from "@/components/doc-status-badge";
 import { DateInputDMY } from "@/components/date-input-dmy";
 import {
@@ -80,7 +79,6 @@ import {
   getOperatingCardStockFileUrl,
   listCustomOperatingCardLabels,
   listOperatingCardStock,
-  mergeOperatingCardLabels,
   removeRiderFromOperatingCard,
   updateOperatingCardGroup,
   updateOperatingCardStock,
@@ -848,143 +846,6 @@ function AddStockCardDialog({
   );
 }
 
-// Unifies extra card type names: tick the names that are really the same
-// card, choose the one name to keep (or type a new one), and every document
-// under those names is renamed at once.
-function MergeLabelsDialog({
-  customLabels,
-  open,
-  onOpenChange,
-  t,
-}: {
-  customLabels: string[];
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  t: (key: TranslationKey) => string;
-}) {
-  const queryClient = useQueryClient();
-  const mergeFn = useServerFn(mergeOperatingCardLabels);
-  const NEW = "__new__";
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [target, setTarget] = useState<string>("");
-  const [newName, setNewName] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  const reset = () => {
-    setSelected(new Set());
-    setTarget("");
-    setNewName("");
-  };
-
-  const toLabel = target === NEW ? newName.trim() : target;
-
-  const submit = async () => {
-    if (selected.size === 0) return toast.error(t("operatingCards.mergeNothingSelected"));
-    if (!toLabel || !looksLikeOperatingCardLabel(toLabel)) {
-      return toast.error(t("operatingCards.mergeTargetInvalid"));
-    }
-    setSaving(true);
-    try {
-      const res = await mergeFn({ data: { fromLabels: [...selected], toLabel } });
-      toast.success(
-        `${t("operatingCards.mergeSuccess")} (${res.renamed}${
-          res.removedDuplicates
-            ? ` — ${res.removedDuplicates} ${t("operatingCards.mergeDuplicatesRemoved")}`
-            : ""
-        })`,
-      );
-      queryClient.invalidateQueries({ queryKey: ["operating-card-custom-labels"] });
-      queryClient.invalidateQueries({ queryKey: ["operating-card-stock"] });
-      queryClient.invalidateQueries({ queryKey: ["operating-cards-docs"] });
-      queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
-      reset();
-      onOpenChange(false);
-    } catch (err) {
-      toast.error(errText(err, t("operatingCards.mergeFailed")), { duration: 15000 });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(v) => {
-        onOpenChange(v);
-        if (!v) reset();
-      }}
-    >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t("operatingCards.mergeTitle")}</DialogTitle>
-          <DialogDescription>{t("operatingCards.mergeDesc")}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <Label className="text-xs">{t("operatingCards.mergeFromLabel")}</Label>
-            <div className="space-y-1 rounded-md border p-2">
-              {customLabels.length === 0 && (
-                <p className="text-xs text-muted-foreground">{t("operatingCards.mergeNoLabels")}</p>
-              )}
-              {customLabels.map((label) => (
-                <label key={label} className="flex cursor-pointer items-center gap-2 text-sm">
-                  <Checkbox
-                    checked={selected.has(label)}
-                    onCheckedChange={(v) =>
-                      setSelected((prev) => {
-                        const next = new Set(prev);
-                        if (v) next.add(label);
-                        else next.delete(label);
-                        return next;
-                      })
-                    }
-                  />
-                  {label}
-                </label>
-              ))}
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs">{t("operatingCards.mergeToLabel")}</Label>
-            <Select value={target} onValueChange={setTarget}>
-              <SelectTrigger>
-                <SelectValue placeholder={t("operatingCards.mergeToPlaceholder")} />
-              </SelectTrigger>
-              <SelectContent>
-                {customLabels.map((label) => (
-                  <SelectItem key={label} value={label}>
-                    {label}
-                  </SelectItem>
-                ))}
-                <SelectItem value={NEW}>{t("operatingCards.mergeNewName")}</SelectItem>
-              </SelectContent>
-            </Select>
-            {target === NEW && (
-              <Input
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="كرت تشغيل ..."
-              />
-            )}
-          </div>
-          <div className="flex items-center gap-2 pt-1">
-            <Button type="button" size="sm" disabled={saving} onClick={submit}>
-              {saving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                t("operatingCards.mergeButtonConfirm")
-              )}
-            </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => onOpenChange(false)}>
-              {t("documents.cancelButton")}
-            </Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 interface BulkRowError {
   text: string;
 }
@@ -1149,7 +1010,6 @@ function AdminOperatingCards() {
   const deleteStockFn = useServerFn(deleteOperatingCardStock);
   const stockUrlFn = useServerFn(getOperatingCardStockFileUrl);
   const [addCardOpen, setAddCardOpen] = useState(false);
-  const [mergeOpen, setMergeOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [bulkOpen, setBulkOpen] = useState(false);
   const [editingGroupKey, setEditingGroupKey] = useState<string | null>(null);
@@ -1603,12 +1463,6 @@ function AdminOperatingCards() {
               {t("operatingCards.addCardButton")}
             </Button>
           )}
-          {canWrite && !isStaff && (customLabelsQuery.data?.length ?? 0) > 1 && (
-            <Button type="button" size="sm" variant="outline" onClick={() => setMergeOpen(true)}>
-              <Pencil className="ms-1.5 h-3.5 w-3.5" />
-              {t("operatingCards.mergeButton")}
-            </Button>
-          )}
           {canUploadSheet && (
             <Button type="button" size="sm" onClick={() => setBulkOpen(true)}>
               <Upload className="ms-1.5 h-3.5 w-3.5" />
@@ -1626,14 +1480,6 @@ function AdminOperatingCards() {
           open={addCardOpen}
           onOpenChange={setAddCardOpen}
           onCreated={(cardNumber) => setAddingToGroupKey(`card:${cardNumber}::`)}
-          t={t}
-        />
-      )}
-      {canWrite && !isStaff && (
-        <MergeLabelsDialog
-          customLabels={customLabelsQuery.data ?? []}
-          open={mergeOpen}
-          onOpenChange={setMergeOpen}
           t={t}
         />
       )}
@@ -1807,7 +1653,6 @@ function AdminOperatingCards() {
                       // One place per document, main + extra together — the
                       // same person on both takes two of the 3 places.
                       const distinctCount = g.riders.length;
-                      const cardFull = distinctCount >= 3;
                       return (
                         <TableRow key={g.key}>
                           <TableCell className="whitespace-nowrap font-mono text-sm" dir="ltr">
@@ -1876,10 +1721,8 @@ function AdminOperatingCards() {
                                 </div>
                               )}
                               {g.groups.map((grp) => {
-                                // 3 places taken (main + extra together): no
-                                // more additions to any type, not even the
-                                // same person again.
-                                const canAddHere = canWrite && !cardFull;
+                                // No limit — a card over 3 is just shown in red.
+                                const canAddHere = canWrite;
                                 return (
                                   <div
                                     key={grp.key}

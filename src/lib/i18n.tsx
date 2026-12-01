@@ -1555,35 +1555,6 @@ const dict = {
   "operatingCards.toastAddCardFailed": { ar: "فشل إضافة الكرت", en: "Failed to add the card" },
   "operatingCards.unassignedBadge": { ar: "غير موزّع", en: "Unassigned" },
   "operatingCards.cardTypeLabel": { ar: "نوع الكرت", en: "Card type" },
-  "operatingCards.mergeButton": { ar: "توحيد أسماء الكروت", en: "Unify card names" },
-  "operatingCards.mergeTitle": { ar: "توحيد أسماء الكروت الإضافية", en: "Unify extra card names" },
-  "operatingCards.mergeDesc": {
-    ar: "علّم على الأسماء اللي هي نفس الكرت، واختار الاسم اللي يتوحدوا عليه — كل المستندات بالأسماء دي هتتغير للاسم الجديد مرة واحدة.",
-    en: "Tick the names that are really the same card and choose the one name to keep — every document under those names is renamed at once.",
-  },
-  "operatingCards.mergeFromLabel": { ar: "الأسماء اللي هتتوحد", en: "Names to merge" },
-  "operatingCards.mergeToLabel": { ar: "الاسم الموحد", en: "Unified name" },
-  "operatingCards.mergeToPlaceholder": { ar: "اختار الاسم", en: "Choose the name" },
-  "operatingCards.mergeNewName": { ar: "اسم جديد…", en: "New name…" },
-  "operatingCards.mergeNoLabels": {
-    ar: "مفيش كروت إضافية لسه",
-    en: "No extra card types yet",
-  },
-  "operatingCards.mergeButtonConfirm": { ar: "توحيد", en: "Unify" },
-  "operatingCards.mergeNothingSelected": {
-    ar: "علّم على اسم واحد على الأقل",
-    en: "Tick at least one name",
-  },
-  "operatingCards.mergeTargetInvalid": {
-    ar: "الاسم الموحد لازم يبدأ بـ «كرت تشغيل»",
-    en: 'The unified name must start with "Operating card"',
-  },
-  "operatingCards.mergeSuccess": { ar: "تم توحيد الأسماء", en: "Names unified" },
-  "operatingCards.mergeDuplicatesRemoved": {
-    ar: "مستند مكرر اتشال",
-    en: "duplicate documents removed",
-  },
-  "operatingCards.mergeFailed": { ar: "فشل توحيد الأسماء", en: "Failed to unify names" },
   "operatingCards.cardExistsWith": {
     ar: "رقم الكرت ده موجود بالفعل مع",
     en: "This card number is already registered with",
@@ -1597,8 +1568,8 @@ const dict = {
     en: "This card number already exists",
   },
   "operatingCards.overLimitHint": {
-    ar: "الكرت عليه أكتر من 3 مناديب (الأساسي والإضافي مع بعض) — مش هيقبل حد جديد لحد ما يتعدّل",
-    en: "This card has more than 3 riders (main + extra together) — no one new can join until it's fixed",
+    ar: "الكرت عليه أكتر من 3 (الأساسي والإضافي مع بعض)",
+    en: "This card has more than 3 (main + extra together)",
   },
   "operatingCards.unassignedHint": {
     ar: "لسه مش مرتبط بأي مندوب",
