@@ -1691,8 +1691,10 @@ function AdminOperatingCards() {
           <CardDescription>
             {t("operatingCards.listDesc")} ({filteredRows.length})
           </CardDescription>
-          <div className="flex flex-col gap-2 pt-2 sm:flex-row">
-            <div className="relative flex-1">
+          {/* Search on its own full-width row, filters on the row below — so
+              the search box never gets squeezed as filters are added. */}
+          <div className="pt-2">
+            <div className="relative">
               <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={search}
@@ -1701,6 +1703,8 @@ function AdminOperatingCards() {
                 className="ps-9"
               />
             </div>
+          </div>
+          <div className="flex flex-col gap-2 pt-2 sm:flex-row sm:flex-wrap">
             <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
               <SelectTrigger className="sm:w-52">
                 <SelectValue />
