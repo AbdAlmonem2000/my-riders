@@ -1555,6 +1555,21 @@ const dict = {
   "operatingCards.toastAddCardFailed": { ar: "فشل إضافة الكرت", en: "Failed to add the card" },
   "operatingCards.unassignedBadge": { ar: "غير موزّع", en: "Unassigned" },
   "operatingCards.cardTypeLabel": { ar: "نوع الكرت", en: "Card type" },
+  "operatingCards.allTypes": { ar: "كل أنواع الكروت", en: "All card types" },
+  "operatingCards.selectAll": { ar: "تحديد الكل", en: "Select all" },
+  "operatingCards.selectedCount": { ar: "الكروت المحددة", en: "Selected cards" },
+  "operatingCards.exportSelected": { ar: "تنزيل المحدد Excel", en: "Export selected" },
+  "operatingCards.deleteSelected": { ar: "حذف المحدد", en: "Delete selected" },
+  "operatingCards.clearSelection": { ar: "إلغاء التحديد", en: "Clear selection" },
+  "operatingCards.bulkDeleteConfirmTitle": {
+    ar: "حذف الكروت المحددة؟",
+    en: "Delete the selected cards?",
+  },
+  "operatingCards.bulkDeleteSuccess": { ar: "تم حذف الكروت", en: "Cards deleted" },
+  "operatingCards.bulkDeletePartial": {
+    ar: "اتحذف الباقي، بس الكروت دي محصلش ليها حذف",
+    en: "The rest were deleted, but these cards weren't",
+  },
   "operatingCards.cardExistsWith": {
     ar: "رقم الكرت ده موجود بالفعل مع",
     en: "This card number is already registered with",

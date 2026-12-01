@@ -26,6 +26,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { StatusBadge } from "@/components/doc-status-badge";
 import { DateInputDMY } from "@/components/date-input-dmy";
 import {
@@ -1260,6 +1261,36 @@ function AdminOperatingCards() {
   );
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+
+  // Card type filter: "all", a fixed slot's doc_type ("operating_card"), or
+  // an extra type's name ("كرت تشغيل ...").
+  const [typeFilter, setTypeFilter] = useState<string>("all");
+  const groupTypeKey = (g: CardGroup) => g.label ?? g.docType;
+  const stockTypeKey = (stock: StockCard) => stock.label ?? "operating_card";
+  const typeOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of rows) {
+      for (const g of r.groups) {
+        map.set(groupTypeKey(g), g.label ?? t(docTypeKey(g.docType as DocType)));
+      }
+      if (r.stock) {
+        map.set(
+          stockTypeKey(r.stock),
+          r.stock.label ?? t("documents.type.operating_card" as TranslationKey),
+        );
+      }
+    }
+    return [...map.entries()].sort((a, b) =>
+      a[0] === "operating_card"
+        ? -1
+        : b[0] === "operating_card"
+          ? 1
+          : a[1].localeCompare(b[1], "ar"),
+    );
+  }, [rows, t]);
+  const rowHasType = (r: CardRow, type: string) =>
+    r.groups.some((g) => groupTypeKey(g) === type) || (!!r.stock && stockTypeKey(r.stock) === type);
+
   const filteredRows = useMemo(() => {
     let result = rows;
     const q = search.trim().toLowerCase();
@@ -1284,22 +1315,46 @@ function AdminOperatingCards() {
     } else if (statusFilter !== "all") {
       result = result.filter((g) => g.status === statusFilter);
     }
+    if (typeFilter !== "all") {
+      result = result.filter((g) => rowHasType(g, typeFilter));
+    }
     return result;
-  }, [rows, search, areaFilter, statusFilter]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, search, areaFilter, statusFilter, typeFilter]);
+
+  // Ticked cards (by row key). Only the ones still shown count — changing a
+  // filter never acts on cards you can't see.
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const selectedRows = filteredRows.filter((g) => selectedKeys.has(g.key));
+  const allShownSelected = filteredRows.length > 0 && selectedRows.length === filteredRows.length;
+  const toggleSelected = (key: string, on: boolean) =>
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  const toggleAllShown = (on: boolean) =>
+    setSelectedKeys(on ? new Set(filteredRows.map((g) => g.key)) : new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   // One row per rider (not per card) — reads like the bulk-upload sheet,
   // so it can also serve as a starting point for a re-upload. An unassigned
   // card is one line with the rider columns left empty. xlsx is loaded on
   // demand, same reasoning as the rider roster's own export.
-  const handleExportExcel = async () => {
+  // With a card type picked, only that type's riders (and unassigned cards of
+  // that type) are exported.
+  const exportCards = async (cards: CardRow[]) => {
     const XLSX = await import("xlsx");
-    const lines = filteredRows.flatMap((g) => {
+    const lines = cards.flatMap((g) => {
       const base = {
         [t("operatingCards.tableCardNumber")]: g.cardNumber,
         [t("documents.plateNumberLabel")]: g.plateNumber ?? "",
         [t("documents.expiryDateLabel")]: g.expiryDate ?? "",
       };
       if (g.riders.length === 0) {
+        if (typeFilter !== "all" && !(g.stock && stockTypeKey(g.stock) === typeFilter)) return [];
         return [
           {
             ...base,
@@ -1311,20 +1366,23 @@ function AdminOperatingCards() {
           },
         ];
       }
-      return g.riders.map((r) => {
+      return g.riders.flatMap((r): Record<string, string>[] => {
         const group = g.groups.find(
           (x) =>
             x.label === r.target.label && (r.target.label ? true : x.docType === r.target.docType),
         );
-        return {
-          ...base,
-          [t("operatingCards.tableType")]:
-            group?.label ?? t(docTypeKey((group?.docType ?? "operating_card") as DocType)),
-          [t("admin.riderNameLabel")]: r.riderName,
-          [t("admin.tableIqama")]: r.iqamaNumber ?? "",
-          [t("admin.tableIdNumber")]: r.idNumber ?? "",
-          [t("admin.riderAreaLabel")]: r.area ?? "",
-        };
+        if (typeFilter !== "all" && (!group || groupTypeKey(group) !== typeFilter)) return [];
+        return [
+          {
+            ...base,
+            [t("operatingCards.tableType")]:
+              group?.label ?? t(docTypeKey((group?.docType ?? "operating_card") as DocType)),
+            [t("admin.riderNameLabel")]: r.riderName,
+            [t("admin.tableIqama")]: r.iqamaNumber ?? "",
+            [t("admin.tableIdNumber")]: r.idNumber ?? "",
+            [t("admin.riderAreaLabel")]: r.area ?? "",
+          },
+        ];
       });
     });
     const sheet = XLSX.utils.json_to_sheet(lines);
@@ -1342,6 +1400,39 @@ function AdminOperatingCards() {
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+  };
+  const handleExportExcel = () => exportCards(filteredRows);
+
+  // Deletes every ticked card (all its types, or the unassigned card),
+  // carrying on past a failure and reporting how many went through.
+  const handleBulkDelete = async () => {
+    setBulkDeleting(true);
+    let done = 0;
+    const failed: string[] = [];
+    for (const row of selectedRows) {
+      try {
+        for (const group of row.groups) {
+          await deleteGroupFn({
+            data: { target: groupTarget(group), cardNumber: group.cardNumber },
+          });
+        }
+        if (row.stock) await deleteStockFn({ data: { cardNumber: row.cardNumber } });
+        done++;
+      } catch {
+        failed.push(row.cardNumber);
+      }
+    }
+    setBulkDeleting(false);
+    setBulkDeleteOpen(false);
+    setSelectedKeys(new Set());
+    invalidateCards();
+    if (failed.length === 0) {
+      toast.success(`${t("operatingCards.bulkDeleteSuccess")} (${done})`);
+    } else {
+      toast.error(`${t("operatingCards.bulkDeletePartial")}: ${failed.join("، ")}`, {
+        duration: 15000,
+      });
+    }
   };
 
   const editingRow = rows.find((g) => g.key === editingGroupKey) ?? null;
@@ -1526,6 +1617,38 @@ function AdminOperatingCards() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <AlertDialog
+        open={bulkDeleteOpen}
+        onOpenChange={(v) => !bulkDeleting && setBulkDeleteOpen(v)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("operatingCards.bulkDeleteConfirmTitle")} ({selectedRows.length})
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t("operatingCards.deleteConfirmDesc")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={bulkDeleting}>
+              {t("documents.cancelButton")}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                handleBulkDelete();
+              }}
+              disabled={bulkDeleting}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {bulkDeleting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                t("documents.deleteButton")
+              )}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {addingToRow && (
         <AddRiderToCardDialog
           group={
@@ -1590,6 +1713,21 @@ function AdminOperatingCards() {
                 ))}
               </SelectContent>
             </Select>
+            {typeOptions.length > 1 && (
+              <Select value={typeFilter} onValueChange={setTypeFilter}>
+                <SelectTrigger className="sm:w-56">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t("operatingCards.allTypes")}</SelectItem>
+                  {typeOptions.map(([key, label]) => (
+                    <SelectItem key={key} value={key}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
             {areas.length > 0 && (
               <AreaFilterPicker
                 areas={areas}
@@ -1617,12 +1755,58 @@ function AdminOperatingCards() {
               {t("operatingCards.empty")}
             </p>
           )}
+          {!isLoading && selectedRows.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2">
+              <span className="text-sm font-medium">
+                {t("operatingCards.selectedCount")}: {selectedRows.length}
+              </span>
+              <div className="ms-auto flex flex-wrap items-center gap-2">
+                {canExport && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => exportCards(selectedRows)}
+                  >
+                    <FileSpreadsheet className="ms-1.5 h-3.5 w-3.5" />
+                    {t("operatingCards.exportSelected")}
+                  </Button>
+                )}
+                {canDeleteCard && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => setBulkDeleteOpen(true)}
+                  >
+                    <Trash2 className="ms-1.5 h-3.5 w-3.5" />
+                    {t("operatingCards.deleteSelected")}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => toggleAllShown(false)}
+                >
+                  {t("operatingCards.clearSelection")}
+                </Button>
+              </div>
+            </div>
+          )}
           {!isLoading && filteredRows.length > 0 && (
             <div className="overflow-hidden rounded-xl border">
               <div className="max-h-[36rem] overflow-auto">
                 <Table wrapperClassName="overflow-visible">
                   <TableHeader className="sticky top-0 z-10 bg-muted [&_th]:h-9 [&_th]:text-xs">
                     <TableRow className="hover:bg-transparent">
+                      <TableHead className="w-10">
+                        <Checkbox
+                          checked={allShownSelected}
+                          onCheckedChange={(v) => toggleAllShown(!!v)}
+                          aria-label={t("operatingCards.selectAll")}
+                        />
+                      </TableHead>
                       <TableHead className="whitespace-nowrap">
                         {t("operatingCards.tableCardNumber")}
                       </TableHead>
@@ -1654,7 +1838,17 @@ function AdminOperatingCards() {
                       // same person on both takes two of the 3 places.
                       const distinctCount = g.riders.length;
                       return (
-                        <TableRow key={g.key}>
+                        <TableRow
+                          key={g.key}
+                          data-state={selectedKeys.has(g.key) ? "selected" : undefined}
+                        >
+                          <TableCell className="w-10">
+                            <Checkbox
+                              checked={selectedKeys.has(g.key)}
+                              onCheckedChange={(v) => toggleSelected(g.key, !!v)}
+                              aria-label={g.cardNumber}
+                            />
+                          </TableCell>
                           <TableCell className="whitespace-nowrap font-mono text-sm" dir="ltr">
                             {g.cardNumber}
                           </TableCell>
