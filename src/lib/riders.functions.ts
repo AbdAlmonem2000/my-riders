@@ -470,11 +470,12 @@ export const createRider = createServerFn({ method: "POST" })
       .select("id, iqama_number, id_number, rider_name")
       .eq("company_id", companyId)
       .is("deleted_at", null);
-    const index = indexRiders((existingRaw ?? []) as RiderIdentity[]);
-    if (matchRider(index, iqama, idNumber)) {
-      throw new Error(
-        "مندوب بنفس رقم الإقامة أو الـ ID موجود بالفعل — عدّل عليه بدل إضافته من جديد",
-      );
+    const existing = (existingRaw ?? []) as RiderIdentity[];
+    if (iqama && existing.some((r) => r.iqama_number === iqama)) {
+      throw new Error("مندوب بنفس رقم الإقامة موجود بالفعل — عدّل عليه بدل إضافته من جديد");
+    }
+    if (idNumber && existing.some((r) => r.id_number === idNumber)) {
+      throw new Error("مندوب بنفس الـ ID موجود بالفعل — عدّل عليه بدل إضافته من جديد");
     }
 
     const { data: created, error } = await supabase
@@ -521,11 +522,17 @@ export const updateRider = createServerFn({ method: "POST" })
       .select("id, iqama_number, id_number, rider_name")
       .eq("company_id", companyId)
       .is("deleted_at", null);
+    // Only same-field collisions count here: an ID equal to another rider's
+    // ID, or an Iqama equal to another rider's Iqama — not an ID that happens
+    // to equal someone else's Iqama.
     const others = ((existingRaw ?? []) as (RiderIdentity & { id: string })[]).filter(
       (r) => r.id !== data.riderId,
     );
-    if (matchRider(indexRiders(others), iqama, idNumber)) {
-      throw new Error("رقم الإقامة أو الـ ID ده مستخدم بالفعل لمندوب تاني");
+    if (iqama && others.some((r) => r.iqama_number === iqama)) {
+      throw new Error("رقم الإقامة ده مستخدم بالفعل لمندوب تاني");
+    }
+    if (idNumber && others.some((r) => r.id_number === idNumber)) {
+      throw new Error("الـ ID ده مستخدم بالفعل لمندوب تاني");
     }
 
     const { data: updated, error } = await supabase
