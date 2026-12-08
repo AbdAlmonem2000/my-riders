@@ -717,6 +717,8 @@ const dict = {
     ar: "رجوع لأعمدة المقارنة",
     en: "Back to the comparison columns",
   },
+  "admin.iqamaShort": { ar: "الإقامة", en: "Iqama" },
+  "admin.idShort": { ar: "الـ ID", en: "ID" },
   "admin.dashboardSelectedRider": { ar: "المندوب المختار", en: "Selected rider" },
   "admin.tableStatus": { ar: "الحالة", en: "Status" },
   "admin.riderBlockedLabel": { ar: "ممنوع من الاستعلام", en: "Blocked from lookup" },

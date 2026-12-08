@@ -376,11 +376,9 @@ export function DashboardRidersTable({
         <Table wrapperClassName="overflow-visible">
           <TableHeader className="sticky top-0 z-20 bg-muted [&_th]:h-9 [&_th]:text-xs">
             <TableRow className="hover:bg-transparent">
-              <TableHead className="sticky start-0 z-30 whitespace-nowrap bg-muted">
+              <TableHead className="sticky start-0 z-30 whitespace-nowrap border-e bg-muted">
                 {t("admin.riderNameLabel")}
               </TableHead>
-              <TableHead className="whitespace-nowrap">{t("admin.tableIqama")}</TableHead>
-              <TableHead className="whitespace-nowrap">{t("admin.tableIdNumber")}</TableHead>
               {showMetricOnly ? (
                 <TableHead className="whitespace-nowrap">
                   {metricLabel ?? t("admin.dashboardMetricValue")}
@@ -408,23 +406,31 @@ export function DashboardRidersTable({
                 <TableRow
                   key={r.riderId}
                   className={
-                    "cursor-pointer" + (isActive ? " bg-primary/10" : " hover:bg-muted/50")
+                    "group cursor-pointer" + (isActive ? " bg-primary/10" : " hover:bg-muted/50")
                   }
                   onClick={() => onSelect(isActive ? "" : key)}
                 >
+                  {/* Pinned while scrolling sideways: the name with its Iqama
+                      and ID underneath, instead of two separate columns that
+                      scrolled away. Solid background (the selected tint is
+                      layered on top) so scrolled cells never show through. */}
                   <TableCell
                     className={
-                      "sticky start-0 z-10 whitespace-nowrap font-medium " +
-                      (isActive ? "bg-primary/10" : "bg-background")
+                      "sticky start-0 z-10 whitespace-nowrap border-e bg-background py-1.5" +
+                      (isActive
+                        ? " bg-gradient-to-r from-primary/10 to-primary/10"
+                        : " group-hover:bg-muted")
                     }
                   >
-                    {r.riderName || "—"}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs text-muted-foreground" dir="ltr">
-                    {r.iqamaNumber || "—"}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs text-muted-foreground" dir="ltr">
-                    {r.idNumber || "—"}
+                    <div className="font-medium">{r.riderName || "—"}</div>
+                    <div className="mt-0.5 flex gap-3 font-mono text-[11px] text-muted-foreground">
+                      <span>
+                        {t("admin.iqamaShort")}: <span dir="ltr">{r.iqamaNumber || "—"}</span>
+                      </span>
+                      <span>
+                        {t("admin.idShort")}: <span dir="ltr">{r.idNumber || "—"}</span>
+                      </span>
+                    </div>
                   </TableCell>
                   {showMetricOnly ? (
                     <TableCell className="font-mono">{fmt(r.current)}</TableCell>
