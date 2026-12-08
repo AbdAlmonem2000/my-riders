@@ -288,6 +288,20 @@ function parseFormula(raw: unknown): ColumnFormula | null {
 // "سعر بعد العمولة" from it, then "الإجمالي الجديد" from that). A missing or
 // non-numeric operand, or a division by zero, leaves the cell blank rather
 // than inventing a 0. Results are rounded to 2 decimals.
+// A calculated column's value is never stored — but the admin can still
+// type a different number for ONE rider (e.g. a higher order price for a few
+// riders while everyone else keeps the formula's). That per-rider value is
+// kept in the row's data under this prefixed key, so it can never collide
+// with a real column, and applyFormulas uses it instead of the formula —
+// every later calculated column and the total then build on it as usual.
+export const FORMULA_OVERRIDE_PREFIX = "__override__:";
+export function formulaOverrideKey(columnName: string): string {
+  return FORMULA_OVERRIDE_PREFIX + columnName;
+}
+export function isFormulaOverrideKey(key: string): boolean {
+  return key.startsWith(FORMULA_OVERRIDE_PREFIX);
+}
+
 export function applyFormulas(
   data: Record<string, unknown>,
   columns: { columnName: string; formula: ColumnFormula | null }[],
@@ -298,6 +312,11 @@ export function applyFormulas(
     o.kind === "number" ? o.value : numericCell(out[o.column]);
   for (const c of columns) {
     if (!c.formula) continue;
+    const override = numericCell(out[formulaOverrideKey(c.columnName)]);
+    if (override !== null) {
+      out[c.columnName] = override;
+      continue;
+    }
     const a = operand(c.formula.a);
     const b = operand(c.formula.b);
     let v: number | null = null;
@@ -1007,8 +1026,8 @@ export const deleteInvoiceSheet = createServerFn({ method: "POST" })
         nextData[k] = v;
         if (sources[k]) nextSources[k] = sources[k];
       }
-      const hasValue = Object.values(nextData).some(
-        (v) => v !== undefined && v !== null && v !== "",
+      const hasValue = Object.entries(nextData).some(
+        ([k, v]) => !isFormulaOverrideKey(k) && v !== undefined && v !== null && v !== "",
       );
       if (!hasValue) {
         removeIds.push(r.id);
@@ -1134,24 +1153,36 @@ export const updateInvoiceRowData = createServerFn({ method: "POST" })
     const { supabase, userId } = context;
     const companyId = await resolveInvoicesCompany(supabase, userId, true);
 
-    const { data: existing } = await supabase
+    const { data: existing, error: rowErr } = await supabase
       .from("payroll_invoice_rows")
       .select("id, invoice_id, data, column_sources")
       .eq("id", data.rowId)
       .eq("company_id", companyId)
       .maybeSingle();
+    if (rowErr) throw new Error(rowErr.message);
     if (!existing) throw new Error("الصف غير موجود أو لا يتبع شركتك");
 
     const { data: cols, error: colsErr } = await supabase
       .from("payroll_invoice_columns")
-      .select("column_name, is_manual")
+      .select("column_name, is_manual, formula")
       .eq("invoice_id", existing.invoice_id);
     if (colsErr) throw new Error(colsErr.message);
     const manualCols = new Set(
       (cols ?? []).filter((c) => c.is_manual).map((c) => c.column_name as string),
     );
     const existingCols = new Set((cols ?? []).map((c) => c.column_name as string));
-    if (Object.keys(data.data).some((k) => !existingCols.has(k))) {
+    // A calculated column itself is never stored — only its per-rider
+    // override key (see formulaOverrideKey) may be written for it.
+    const overrideKeys = new Set(
+      (cols ?? [])
+        .filter((c) => parseFormula(c.formula))
+        .map((c) => formulaOverrideKey(c.column_name as string)),
+    );
+    if (
+      Object.keys(data.data).some(
+        (k) => !overrideKeys.has(k) && (!existingCols.has(k) || isFormulaOverrideKey(k)),
+      )
+    ) {
       throw new Error("لا يمكن إضافة عمود جديد من هنا");
     }
 
@@ -1162,6 +1193,10 @@ export const updateInvoiceRowData = createServerFn({ method: "POST" })
       coerced[k] = n !== null && String(n) === v ? n : v;
     }
     const merged = { ...existingData, ...coerced };
+    // Clearing an override means "back to the formula" — drop the key.
+    for (const k of Object.keys(coerced)) {
+      if (overrideKeys.has(k) && (coerced[k] === "" || coerced[k] === null)) delete merged[k];
+    }
 
     // A column blank at upload never got a column_sources entry (sourcesFor
     // only attributes a non-blank cell) — now that the admin has filled it
@@ -1172,7 +1207,7 @@ export const updateInvoiceRowData = createServerFn({ method: "POST" })
     // deleteInvoiceSheet wrongly strip it if that sheet is later deleted.
     const existingSources = (existing.column_sources ?? {}) as Record<string, string>;
     const unattributed = Object.keys(data.data).filter(
-      (k) => !existingSources[k] && !manualCols.has(k),
+      (k) => !existingSources[k] && !manualCols.has(k) && !overrideKeys.has(k),
     );
     let sourcesUpdate: Record<string, string> | null = null;
     if (unattributed.length > 0) {
@@ -1392,16 +1427,21 @@ export const fillInvoiceManualColumn = createServerFn({ method: "POST" })
     if (!invoice) throw new Error("الفاتورة غير موجودة أو لا تتبع شركتك");
     const { data: col } = await supabase
       .from("payroll_invoice_columns")
-      .select("is_manual")
+      .select("is_manual, formula")
       .eq("invoice_id", data.invoiceId)
       .eq("column_name", data.columnName)
       .maybeSingle();
     if (!col) throw new Error("العمود غير موجود في هذه الفاتورة");
-    if (!col.is_manual) throw new Error("التعبئة الجماعية متاحة للأعمدة اليدوية فقط");
+    const isFormula = !!parseFormula(col.formula);
+    if (!col.is_manual && !isFormula) {
+      throw new Error("التعبئة الجماعية متاحة للأعمدة اليدوية والمحسوبة فقط");
+    }
+    // A calculated column is filled through its per-rider override (a blank
+    // value puts those riders back on the formula).
     await fillInvoiceColumn(
       supabase,
       data.invoiceId,
-      data.columnName,
+      isFormula ? formulaOverrideKey(data.columnName) : data.columnName,
       data.value,
       data.rowIds ?? null,
     );
@@ -1669,6 +1709,16 @@ export const deleteInvoiceColumn = createServerFn({ method: "POST" })
 
     if (target.is_manual) {
       await fillInvoiceColumn(supabase, data.invoiceId, data.columnName, "", null);
+    } else {
+      // Its per-rider overrides would otherwise linger and silently apply to
+      // a future calculated column given the same name.
+      await fillInvoiceColumn(
+        supabase,
+        data.invoiceId,
+        formulaOverrideKey(data.columnName),
+        "",
+        null,
+      );
     }
     const { error: delErr } = await supabase
       .from("payroll_invoice_columns")
@@ -1763,8 +1813,11 @@ export const updateInvoiceColumn = createServerFn({ method: "POST" })
           .eq("column_name", c.column_name);
         if (fErr) throw new Error(fErr.message);
       }
-      // A manual column's values are stored under its name in every row.
-      if (target.is_manual) {
+      // A manual column's values are stored under its name in every row; a
+      // calculated column's per-rider overrides under its override key.
+      const fromKey = target.is_manual ? data.columnName : formulaOverrideKey(data.columnName);
+      const toKey = target.is_manual ? data.newName : formulaOverrideKey(data.newName);
+      {
         const rows = await fetchAllRows<{
           id: string;
           invoice_id: string;
@@ -1782,11 +1835,11 @@ export const updateInvoiceColumn = createServerFn({ method: "POST" })
         );
         const now = new Date().toISOString();
         const updates = rows
-          .filter((r) => data.columnName in ((r.data ?? {}) as Record<string, unknown>))
+          .filter((r) => fromKey in ((r.data ?? {}) as Record<string, unknown>))
           .map((r) => {
             const next = { ...((r.data ?? {}) as Record<string, unknown>) };
-            next[data.newName] = next[data.columnName];
-            delete next[data.columnName];
+            next[toKey] = next[fromKey];
+            delete next[fromKey];
             return { ...r, data: next as Json, updated_at: now };
           });
         for (let i = 0; i < updates.length; i += 300) {

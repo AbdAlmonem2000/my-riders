@@ -691,8 +691,10 @@ export const removeRiderFromOperatingCard = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => RemoveRiderInput.parse(d))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    const companyId = await resolveDocumentsCompany(supabase, userId, true);
-    await assertOperatingCardsAccess(supabase, userId, "delete");
+    const [companyId] = await Promise.all([
+      resolveDocumentsCompany(supabase, userId, true),
+      assertOperatingCardsAccess(supabase, userId, "delete"),
+    ]);
 
     const { data: existing } = await byTarget(
       supabase

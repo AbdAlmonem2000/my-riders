@@ -15,7 +15,12 @@ export const getRouter = () => {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
-        staleTime: 30_000,
+        // Fresh for 2 minutes, and kept in memory for 30 after a page is
+        // left — so going back to a page shows its data instantly instead
+        // of a full reload (every save on this app already invalidates the
+        // queries it changes, so edits still show up right away).
+        staleTime: 2 * 60_000,
+        gcTime: 30 * 60_000,
         refetchOnWindowFocus: false,
       },
     },
@@ -25,6 +30,9 @@ export const getRouter = () => {
     routeTree,
     context: { queryClient },
     scrollRestoration: true,
+    // Hovering a link already starts loading that page's code, so the click
+    // itself feels instant.
+    defaultPreload: "intent",
     defaultPreloadStaleTime: 0,
   });
 

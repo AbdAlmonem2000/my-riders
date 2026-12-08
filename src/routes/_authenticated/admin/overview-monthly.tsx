@@ -77,6 +77,10 @@ import {
 import { updateDashboardFilters } from "@/lib/dashboard-filters.functions";
 import { errText } from "@/lib/error-text";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
+import {
+  DashboardRidersTable,
+  ExcelColumnsExportButton,
+} from "@/components/dashboard-riders-table";
 import { fetchAllRows } from "@/lib/supabase-paginate";
 import { useRiderReportsRows } from "@/lib/use-rider-reports-rows";
 
@@ -724,116 +728,6 @@ function BreakdownBarChart({
 // Every rider in the current period, not just the top 5 — searchable by
 // name, sorted by the biggest change first (new riders, with no previous
 // value to compare against, sort after everyone with a real delta).
-function RidersPerformanceTable({
-  rows,
-  metricLabel,
-  showChange,
-  query,
-  onQueryChange,
-  t,
-}: {
-  rows: PerfRow[];
-  metricLabel: string | null;
-  showChange: boolean;
-  // Shared with the KPI tiles above, so typing here filters the whole page
-  // together instead of disconnected boxes.
-  query: string;
-  onQueryChange: (value: string) => void;
-  t: (key: TranslationKey) => string;
-}) {
-  const sorted = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list = q ? rows.filter((r) => riderMatchesQuery(r, q)) : rows;
-    return sortPerfRows(list);
-  }, [rows, query]);
-
-  const colSpan = showChange ? 5 : 4;
-
-  return (
-    <div className="space-y-2">
-      <div className="relative">
-        <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={query}
-          onChange={(e) => onQueryChange(e.target.value)}
-          placeholder={t("admin.dashboardRiderSearchPlaceholder")}
-          className="ps-9"
-        />
-      </div>
-      <div className="max-h-96 overflow-auto rounded-lg border">
-        <Table wrapperClassName="overflow-visible">
-          <TableHeader className="sticky top-0 bg-muted">
-            <TableRow className="hover:bg-transparent">
-              <TableHead>{t("admin.riderNameLabel")}</TableHead>
-              <TableHead>{t("admin.tableIqama")}</TableHead>
-              <TableHead>{t("admin.tableIdNumber")}</TableHead>
-              <TableHead>{metricLabel ?? t("admin.dashboardMetricValue")}</TableHead>
-              {showChange && <TableHead>{t("admin.dashboardChangeColumn")}</TableHead>}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {sorted.map((r) => {
-              const rowQuery = r.riderName || r.idText || r.idNumber || "";
-              const isActive =
-                rowQuery !== "" && query.trim().toLowerCase() === rowQuery.toLowerCase();
-              return (
-                <TableRow
-                  key={r.riderId}
-                  className={
-                    "cursor-pointer" + (isActive ? " bg-primary/10" : " hover:bg-muted/50")
-                  }
-                  onClick={() => onQueryChange(isActive ? "" : rowQuery)}
-                >
-                  <TableCell className="font-medium">{r.riderName || "—"}</TableCell>
-                  <TableCell className="font-mono text-xs text-muted-foreground" dir="ltr">
-                    {r.iqamaNumber || "—"}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs text-muted-foreground" dir="ltr">
-                    {r.idNumber || "—"}
-                  </TableCell>
-                  <TableCell className="font-mono">{r.current}</TableCell>
-                  {showChange && (
-                    <TableCell>
-                      {r.delta === null ? (
-                        <span className="text-xs text-muted-foreground">
-                          {t("admin.dashboardNewCount")}
-                        </span>
-                      ) : (
-                        <span
-                          className={
-                            r.delta > 0
-                              ? "font-mono font-semibold text-emerald-600"
-                              : r.delta < 0
-                                ? "font-mono font-semibold text-destructive"
-                                : "font-mono text-muted-foreground"
-                          }
-                        >
-                          {r.delta > 0 ? "+" : ""}
-                          {r.delta}
-                        </span>
-                      )}
-                    </TableCell>
-                  )}
-                </TableRow>
-              );
-            })}
-            {sorted.length === 0 && (
-              <TableRow>
-                <TableCell
-                  colSpan={colSpan}
-                  className="py-6 text-center text-sm text-muted-foreground"
-                >
-                  {t("documents.searchNoResults")}
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </div>
-    </div>
-  );
-}
-
 interface RiderHistoryEntry {
   reportId: string;
   month: number;
@@ -1918,7 +1812,13 @@ function AdminOverviewMonthly() {
   // scoped to the "من/إلى" range above, and riderMetaById is already scoped
   // to whichever riders THIS account can see (a restricted staff account
   // only ever sees their own), so both constraints fall out for free.
-  const handleExportExcel = async () => {
+  const exportBaseColumns = [
+    t("admin.riderNameLabel"),
+    t("admin.tableIqama"),
+    t("admin.tableIdNumber"),
+    t("admin.tableMonth"),
+  ];
+  const handleExportExcel = async (selected: Set<string>) => {
     const reportById = new Map(reports.map((r) => [r.id, r]));
     const columnOrder: string[] = [];
     const seenCols = new Set<string>();
@@ -1945,6 +1845,8 @@ function AdminOverviewMonthly() {
         [t("admin.tableMonth")]: rep ? reportDateLabel(rep.day, rep.month, rep.year, lang) : "",
       };
       for (const c of cols) row[c] = data[c];
+      // Only the columns ticked in the Excel button's checklist.
+      for (const k of Object.keys(row)) if (!selected.has(k)) delete row[k];
       exportRows.push(row);
     }
     if (exportRows.length === 0) {
@@ -2058,15 +1960,12 @@ function AdminOverviewMonthly() {
                   />
                 )}
                 {rows.length > 0 && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={handleExportExcel}
-                    className="bg-emerald-600 text-white hover:bg-emerald-700"
-                  >
-                    <FileSpreadsheet className="ms-1.5 h-3.5 w-3.5" />
-                    {t("admin.dashboardExportExcelButton")}
-                  </Button>
+                  <ExcelColumnsExportButton
+                    columns={[...exportBaseColumns, ...availableColumns]}
+                    storageKey="dashboard-monthly-excel-hidden-columns"
+                    onExport={handleExportExcel}
+                    t={t}
+                  />
                 )}
               </div>
             )}
@@ -2255,20 +2154,18 @@ function AdminOverviewMonthly() {
                 />
               </div>
 
-              <div className="rounded-lg border p-3">
-                <div className="mb-2 flex items-center gap-2 text-sm font-medium">
-                  <Users className="h-4 w-4 text-primary" />
-                  {t("admin.dashboardAllRidersTitle")}
-                </div>
-                <RidersPerformanceTable
-                  rows={rows}
-                  metricLabel={metricLabel}
-                  showChange={hasPrevious}
-                  query={highlightQuery}
-                  onQueryChange={setHighlightQuery}
-                  t={t}
-                />
-              </div>
+              <DashboardRidersTable
+                rows={rows}
+                reportRows={filteredCurrentRows}
+                availableColumns={availableColumns}
+                defaultColumns={metricColumnsList}
+                metricLabel={metricLabel}
+                showChange={hasPrevious}
+                selectedKey={highlightQuery}
+                onSelect={setHighlightQuery}
+                storageKey="dashboard-monthly-table-columns"
+                t={t}
+              />
             </div>
           )}
         </CardContent>

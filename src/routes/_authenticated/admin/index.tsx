@@ -81,6 +81,10 @@ import {
 import { updateDashboardFilters } from "@/lib/dashboard-filters.functions";
 import { errText } from "@/lib/error-text";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
+import {
+  DashboardRidersTable,
+  ExcelColumnsExportButton,
+} from "@/components/dashboard-riders-table";
 import { fetchAllRows } from "@/lib/supabase-paginate";
 import { useRiderReportsRows } from "@/lib/use-rider-reports-rows";
 
@@ -1674,64 +1678,6 @@ function AdminOverview() {
       ),
   });
 
-  // Which operating card(s) each rider is on, and who else shares each one —
-  // drives the working-hours alert below. The shared 24 hours split across
-  // however many of those riders actually worked THAT day (not the card's
-  // full roster) — a 3-rider card where only 2 showed up that day still
-  // splits 12/12, not 8/8. Both card slots (operating_card and
-  // operating_card_extra) are tracked — they're independent (the same raw
-  // card number can mean two different cards across the two slots, same as
-  // everywhere else this app handles cards — see OPERATING_CARD_TYPES), and
-  // a rider can be on one of each at once, so a rider maps to a LIST of
-  // cards here, not just one.
-  const cardGroupsQuery = useQuery({
-    queryKey: ["company-operating-card-members"],
-    queryFn: () =>
-      fetchAllRows<{
-        rider_id: string;
-        doc_type: string;
-        card_number: string | null;
-        plate_number: string | null;
-      }>(({ from, to }) =>
-        supabase
-          .from("rider_documents")
-          .select("rider_id, doc_type, card_number, plate_number")
-          .in("doc_type", ["operating_card", "operating_card_extra"])
-          .not("card_number", "is", null)
-          .order("id", { ascending: true })
-          .range(from, to),
-      ),
-  });
-
-  const cardByRider = useMemo(() => {
-    interface CardGroup {
-      cardKey: string;
-      cardNumber: string;
-      plateNumber: string | null;
-      members: Set<string>;
-    }
-    const groupsByKey = new Map<string, CardGroup>();
-    for (const row of cardGroupsQuery.data ?? []) {
-      const cardKey = `${row.doc_type}:${row.card_number}`;
-      let group = groupsByKey.get(cardKey);
-      if (!group) {
-        group = { cardKey, cardNumber: row.card_number!, plateNumber: null, members: new Set() };
-        groupsByKey.set(cardKey, group);
-      }
-      group.members.add(row.rider_id);
-      if (row.plate_number) group.plateNumber = row.plate_number;
-    }
-    const map = new Map<string, CardGroup[]>();
-    for (const row of cardGroupsQuery.data ?? []) {
-      const cardKey = `${row.doc_type}:${row.card_number}`;
-      const group = groupsByKey.get(cardKey)!;
-      const list = map.get(row.rider_id);
-      if (list) list.push(group);
-      else map.set(row.rider_id, [group]);
-    }
-    return map;
-  }, [cardGroupsQuery.data]);
-
   const reports = useMemo(() => reportsQuery.data ?? [], [reportsQuery.data]);
 
   // The dashboard compares a chosen date range against the equal-length
@@ -1970,7 +1916,6 @@ function AdminOverview() {
       metricColumns?: string[];
       donutColumn?: string | null;
       barColumn?: string | null;
-      hoursColumn?: string | null;
     }) => {
       if (!canPickMetricColumn || !dailyPeriodKey) return;
       updateDashboardFiltersFn({
@@ -2023,7 +1968,6 @@ function AdminOverview() {
   // months re-syncs to THAT month's own picks instead of keeping
   // whatever was on screen before.
   const [metricColumns, setMetricColumnsState] = useState<Set<string>>(new Set());
-  const [hoursColumnState, setHoursColumnState] = useState<string>("auto");
   const syncedPeriodRef = useRef<string | null>(null);
   useEffect(() => {
     if (!adminCheck.data || !dailyPeriodKey || syncedPeriodRef.current === dailyPeriodKey) return;
@@ -2031,7 +1975,6 @@ function AdminOverview() {
     const period =
       adminCheck.data.dashboardFilters.daily[dailyPeriodKey] ?? EMPTY_DASHBOARD_FILTERS_PERIOD;
     setMetricColumnsState(new Set(period.metricColumns));
-    setHoursColumnState(period.hoursColumn ?? "auto");
   }, [adminCheck.data, dailyPeriodKey]);
   const setMetricColumns = (next: Set<string>) => {
     setMetricColumnsState(next);
@@ -2053,28 +1996,6 @@ function AdminOverview() {
     }
     return [...set];
   }, [filteredCurrentRows]);
-
-  // Which column the working-hours alert below reads as "hours worked" —
-  // independent of the primary metric column above, since a company's
-  // performance metric (orders/deliveries) and its hours column are never
-  // the same one. Shared company-wide and persisted/synced exactly like
-  // metricColumns above (same dashboard_filters.daily[dailyPeriodKey]
-  // object, same effect) — whoever opens the dashboard next, on any
-  // device, sees the same pick for that month.
-  const setHoursColumn = (next: string) => {
-    setHoursColumnState(next);
-    persistDashboardFilters({ hoursColumn: next === "auto" ? null : next });
-  };
-  const hoursColumn = hoursColumnState;
-  const pickHoursMetric = useCallback(
-    (row: Record<string, unknown>) => {
-      if (hoursColumn === "auto") return pickMetric(row, HIGHLIGHT_KEYS.hours);
-      return isNumericLike(row[hoursColumn])
-        ? { label: hoursColumn, value: row[hoursColumn] }
-        : null;
-    },
-    [hoursColumn],
-  );
 
   const pickMetricValue = useCallback(
     (row: Record<string, unknown>) => {
@@ -2249,142 +2170,6 @@ function AdminOverview() {
     riderMetaById,
   ]);
 
-  // Who actually has a row in each day's report — the working-hours alert
-  // below splits a card's 24 hours only across members who showed up THAT
-  // day, not the card's full roster (a 3-rider card where one of them
-  // didn't work that day splits 12/12 between the other two, not 8/8).
-  const presentRidersByReport = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const rr of filteredCurrentRows) {
-      let present = map.get(rr.report_id);
-      if (!present) {
-        present = new Set();
-        map.set(rr.report_id, present);
-      }
-      present.add(rr.rider_id);
-    }
-    return map;
-  }, [filteredCurrentRows]);
-
-  // A shared operating card is only on the road 24 hours a day total, split
-  // across however many of its riders actually worked that day — so a rider
-  // who's alone on the card that day can log up to 24 hours, 12 if one
-  // other card-mate also worked that day, 8 if all 3 did. One row per
-  // (card, day) that has at least one rider over their share, listing every
-  // card-mate who worked that day (not just the one who went over) so the
-  // full picture is in one place instead of split across separate rows.
-  // Card membership is read as it stands today — the report rows themselves
-  // don't record which card a rider was on back when they were uploaded.
-  const hoursViolationGroups = useMemo(() => {
-    const reportById = new Map(reports.map((r) => [r.id, r]));
-    const rowByReportRider = new Map<string, Record<string, unknown>>();
-    for (const rr of filteredCurrentRows) {
-      rowByReportRider.set(
-        `${rr.report_id}:${rr.rider_id}`,
-        (rr.data ?? {}) as Record<string, unknown>,
-      );
-    }
-
-    interface GroupRider {
-      id: string;
-      name: string;
-      iqamaNumber: string | null;
-      idNumber: string | null;
-      hours: number | null;
-      exceeded: boolean;
-    }
-    const groups = new Map<
-      string,
-      {
-        key: string;
-        cardNumber: string;
-        plateNumber: string | null;
-        area: string | null;
-        date: string;
-        ms: number;
-        maxAllowed: number;
-        riders: GroupRider[];
-      }
-    >();
-
-    for (const rr of filteredCurrentRows) {
-      const cards = cardByRider.get(rr.rider_id);
-      if (!cards) continue;
-      for (const card of cards) {
-        const groupKey = `${rr.report_id}:${card.cardKey}`;
-        if (groups.has(groupKey)) continue;
-
-        const present = presentRidersByReport.get(rr.report_id);
-        const activeMembers = present
-          ? [...card.members].filter((id) => present.has(id))
-          : [rr.rider_id];
-        const activeCount = activeMembers.length || 1;
-        const maxAllowed = 24 / activeCount;
-
-        const riders: GroupRider[] = activeMembers.map((id) => {
-          const row = rowByReportRider.get(`${rr.report_id}:${id}`);
-          const metric = row ? pickHoursMetric(row) : null;
-          const hours = metric ? metricNumber(metric.value) : null;
-          const meta = riderMetaById.get(id);
-          return {
-            id,
-            name: meta?.name || "—",
-            iqamaNumber: meta?.iqamaNumber ?? null,
-            idNumber: meta?.idNumber ?? null,
-            hours,
-            exceeded: hours !== null && hours > maxAllowed,
-          };
-        });
-        if (!riders.some((r) => r.exceeded)) continue;
-
-        const rep = reportById.get(rr.report_id);
-        groups.set(groupKey, {
-          key: groupKey,
-          cardNumber: card.cardNumber,
-          plateNumber: card.plateNumber,
-          // Every rider on a card shares the same area (enforced when the
-          // card is assigned — see assertOperatingCardAssignment), so any
-          // one member's area represents the whole card.
-          area: riderMetaById.get(rr.rider_id)?.area ?? null,
-          date: rep ? reportDateLabel(rep.day, rep.month, rep.year, lang) : "—",
-          ms: rep
-            ? rep.day
-              ? Date.UTC(rep.year, rep.month - 1, rep.day)
-              : Date.UTC(rep.year, rep.month - 1, 1)
-            : 0,
-          maxAllowed,
-          riders,
-        });
-      }
-    }
-    return [...groups.values()].sort((a, b) => b.ms - a.ms);
-  }, [
-    filteredCurrentRows,
-    cardByRider,
-    presentRidersByReport,
-    pickHoursMetric,
-    reports,
-    riderMetaById,
-    lang,
-  ]);
-
-  const [hoursSearch, setHoursSearch] = useState("");
-  const filteredHoursGroups = useMemo(() => {
-    const q = hoursSearch.trim().toLowerCase();
-    if (!q) return hoursViolationGroups;
-    return hoursViolationGroups.filter(
-      (g) =>
-        g.cardNumber.toLowerCase().includes(q) ||
-        (g.plateNumber ?? "").toLowerCase().includes(q) ||
-        g.riders.some(
-          (r) =>
-            r.name.toLowerCase().includes(q) ||
-            (r.iqamaNumber ?? "").toLowerCase().includes(q) ||
-            (r.idNumber ?? "").toLowerCase().includes(q),
-        ),
-    );
-  }, [hoursViolationGroups, hoursSearch]);
-
   // Only waits on the CURRENT period — narrowing to a single day (e.g. by
   // clicking a point on the daily trend chart) very often needs a fresh
   // fetch for the comparison day alone (the current day's own row is
@@ -2394,14 +2179,6 @@ function AdminOverview() {
   // isLoadingPrevious instead, so only they show a brief loading state.
   const isLoadingDashboard = currentReportIds.length > 0 && currentRowsQuery.isLoading;
   const isLoadingPrevious = hasPrevious && previousRowsQuery.isLoading;
-
-  // Separate from isLoadingDashboard above (which only waits on the rows
-  // the metric/chart section needs) — while cardGroupsQuery is still in
-  // flight, cardByRider is an empty map, so hoursViolationGroups would
-  // otherwise compute as empty and flash a false "no violations" message
-  // before correcting itself once the card data arrives.
-  const isLoadingHoursViolations =
-    currentReportIds.length > 0 && (currentRowsQuery.isLoading || cardGroupsQuery.isLoading);
 
   // Which column drives every metric on this page is a configuration choice,
   // not a view — gated the same way reports.tsx gates uploading/editing: a
@@ -2413,7 +2190,13 @@ function AdminOverview() {
   // scoped to the "من/إلى" range above, and riderMetaById is already scoped
   // to whichever riders THIS account can see (a restricted staff account
   // only ever sees their own), so both constraints fall out for free.
-  const handleExportExcel = async () => {
+  const exportBaseColumns = [
+    t("admin.riderNameLabel"),
+    t("admin.tableIqama"),
+    t("admin.tableIdNumber"),
+    t("admin.tableMonth"),
+  ];
+  const handleExportExcel = async (selected: Set<string>) => {
     const reportById = new Map(reports.map((r) => [r.id, r]));
     const columnOrder: string[] = [];
     const seenCols = new Set<string>();
@@ -2440,6 +2223,8 @@ function AdminOverview() {
         [t("admin.tableMonth")]: rep ? reportDateLabel(rep.day, rep.month, rep.year, lang) : "",
       };
       for (const c of cols) row[c] = data[c];
+      // Only the columns ticked in the Excel button's checklist.
+      for (const k of Object.keys(row)) if (!selected.has(k)) delete row[k];
       exportRows.push(row);
     }
     if (exportRows.length === 0) {
@@ -2544,15 +2329,12 @@ function AdminOverview() {
                   />
                 )}
                 {rows.length > 0 && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={handleExportExcel}
-                    className="bg-emerald-600 text-white hover:bg-emerald-700"
-                  >
-                    <FileSpreadsheet className="ms-1.5 h-3.5 w-3.5" />
-                    {t("admin.dashboardExportExcelButton")}
-                  </Button>
+                  <ExcelColumnsExportButton
+                    columns={[...exportBaseColumns, ...availableColumns]}
+                    storageKey="dashboard-daily-excel-hidden-columns"
+                    onExport={handleExportExcel}
+                    t={t}
+                  />
                 )}
               </div>
             )}
@@ -2751,151 +2533,20 @@ function AdminOverview() {
             </div>
           )}
 
-          {reports.length > 0 && !isLoadingDashboard && (
-            <div className="rounded-lg border p-3">
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-medium">
-                  <AlertTriangle className="h-4 w-4 text-amber-600" />
-                  {t("admin.hoursViolationsTitle")}
-                </div>
-                <div className="flex items-center gap-2">
-                  <Label className="text-xs text-muted-foreground">
-                    {t("admin.hoursViolationsColumnLabel")}
-                  </Label>
-                  <Select value={hoursColumn} onValueChange={setHoursColumn}>
-                    <SelectTrigger className="h-8 w-44 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="auto">{t("admin.dashboardMetricColumnAuto")}</SelectItem>
-                      {availableColumns.map((c) => (
-                        <SelectItem key={c} value={c}>
-                          {c}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-              <p className="mb-2 text-xs text-muted-foreground">{t("admin.hoursViolationsDesc")}</p>
-              <div className="relative mb-2 sm:w-80">
-                <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={hoursSearch}
-                  onChange={(e) => setHoursSearch(e.target.value)}
-                  placeholder={t("admin.hoursViolationsSearchPlaceholder")}
-                  className="ps-9"
-                />
-              </div>
-              {isLoadingHoursViolations ? (
-                <div className="flex justify-center py-6">
-                  <div className="h-5 w-5 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-primary" />
-                </div>
-              ) : filteredHoursGroups.length === 0 ? (
-                <p className="py-6 text-center text-sm text-muted-foreground">
-                  {hoursViolationGroups.length === 0
-                    ? t("admin.hoursViolationsEmpty")
-                    : t("expiryAlerts.empty")}
-                </p>
-              ) : (
-                <div className="overflow-hidden rounded-lg border">
-                  <div className="max-h-96 overflow-auto">
-                    <Table wrapperClassName="overflow-visible">
-                      <TableHeader className="sticky top-0 z-10 bg-muted [&_th]:h-9 [&_th]:text-xs">
-                        <TableRow className="hover:bg-transparent">
-                          <TableHead className="whitespace-nowrap">
-                            {t("operatingCards.tableRiders")}
-                          </TableHead>
-                          <TableHead className="whitespace-nowrap">
-                            {t("admin.tableIqama")}
-                          </TableHead>
-                          <TableHead className="whitespace-nowrap">
-                            {t("admin.hoursViolationsHoursLabel")}
-                          </TableHead>
-                          <TableHead className="whitespace-nowrap">
-                            {t("admin.riderAreaLabel")}
-                          </TableHead>
-                          <TableHead className="whitespace-nowrap">
-                            {t("operatingCards.tableCardNumber")}
-                          </TableHead>
-                          <TableHead className="whitespace-nowrap">
-                            {t("documents.plateNumberLabel")}
-                          </TableHead>
-                          <TableHead className="whitespace-nowrap">
-                            {t("admin.tableMonth")}
-                          </TableHead>
-                          <TableHead className="whitespace-nowrap">
-                            {t("admin.hoursViolationsMaxLabel")}
-                          </TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {filteredHoursGroups.map((g) => (
-                          <TableRow key={g.key}>
-                            <TableCell className="text-sm font-medium">
-                              <div className="space-y-0.5">
-                                {g.riders.map((r) => (
-                                  <div key={r.id} className="whitespace-nowrap">
-                                    {r.name}
-                                  </div>
-                                ))}
-                              </div>
-                            </TableCell>
-                            <TableCell
-                              className="font-mono text-xs text-muted-foreground"
-                              dir="ltr"
-                            >
-                              <div className="space-y-0.5">
-                                {g.riders.map((r) => (
-                                  <div key={r.id} className="whitespace-nowrap">
-                                    {r.iqamaNumber || r.idNumber || "—"}
-                                  </div>
-                                ))}
-                              </div>
-                            </TableCell>
-                            <TableCell className="text-sm">
-                              <div className="space-y-0.5">
-                                {g.riders.map((r) => (
-                                  <div
-                                    key={r.id}
-                                    className={
-                                      "whitespace-nowrap font-medium" +
-                                      (r.exceeded ? " text-amber-700 dark:text-amber-500" : "")
-                                    }
-                                  >
-                                    {r.hours === null ? "—" : Math.round(r.hours * 10) / 10}
-                                  </div>
-                                ))}
-                              </div>
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
-                              {g.area || "—"}
-                            </TableCell>
-                            <TableCell
-                              className="whitespace-nowrap font-mono text-xs text-muted-foreground"
-                              dir="ltr"
-                            >
-                              {g.cardNumber}
-                            </TableCell>
-                            <TableCell
-                              className="whitespace-nowrap font-mono text-xs text-muted-foreground"
-                              dir="ltr"
-                            >
-                              {g.plateNumber || "—"}
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
-                              {g.date}
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
-                              {g.maxAllowed}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                </div>
-              )}
+          {reports.length > 0 && !isLoadingDashboard && rows.length > 0 && (
+            <div className="mt-4">
+              <DashboardRidersTable
+                rows={rows}
+                reportRows={filteredCurrentRows}
+                availableColumns={availableColumns}
+                defaultColumns={metricColumnsList}
+                metricLabel={metricLabel}
+                showChange={hasPrevious}
+                selectedKey={highlightQuery}
+                onSelect={setHighlightQuery}
+                storageKey="dashboard-daily-table-columns"
+                t={t}
+              />
             </div>
           )}
         </CardContent>

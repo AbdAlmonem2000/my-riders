@@ -462,6 +462,9 @@ function AdminLayout() {
         supabase
           .from("rider_documents")
           .select("id, rider_id, doc_type, expiry_date, label")
+          // Only dated documents can be expired/expiring — skipping the rest
+          // keeps this every-page query small.
+          .not("expiry_date", "is", null)
           .order("id", { ascending: true })
           .range(from, to),
       ),

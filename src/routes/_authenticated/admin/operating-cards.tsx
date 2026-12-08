@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { RiderQuickViewDialog, prefetchRiderQuickView } from "@/components/rider-quick-view-dialog";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
@@ -1002,6 +1003,13 @@ function BulkUploadDialog({
 function AdminOperatingCards() {
   const { t } = useLanguage();
   const queryClient = useQueryClient();
+  const [quickViewRider, setQuickViewRider] = useState<{
+    riderId: string;
+    riderName: string;
+    iqamaNumber: string | null;
+    idNumber: string | null;
+    area: string | null;
+  } | null>(null);
   const isAdminFn = useServerFn(checkIsAdmin);
   const downloadUrlFn = useServerFn(getRiderDocumentDownloadUrl);
   const deleteGroupFn = useServerFn(deleteOperatingCardGroup);
@@ -1476,23 +1484,28 @@ function AdminOperatingCards() {
     }
   };
 
-  const handleRemoveRider = async () => {
+  // Optimistic: the rider disappears from the card the moment the removal is
+  // confirmed, and the server work (delete, keep the card in stock if it's
+  // now empty, tidy up files) runs in the background — the page re-syncs
+  // when it's done, or puts the rider back if it failed.
+  const handleRemoveRider = () => {
     if (!removingRider) return;
-    try {
-      await removeRiderFn({
-        data: {
-          target: removingRider.target,
-          cardNumber: removingRider.cardNumber,
-          riderId: removingRider.riderId,
-        },
-      });
-      toast.success(t("operatingCards.toastRemoveRiderSuccess"));
-      invalidateCards();
-    } catch (err) {
-      toast.error(errText(err, t("operatingCards.toastRemoveRiderFailed")));
-    } finally {
-      setRemovingRider(null);
-    }
+    const { target, cardNumber, riderId } = removingRider;
+    setRemovingRider(null);
+    queryClient.setQueryData<CardDocRow[]>(["operating-cards-docs"], (old) =>
+      old?.filter(
+        (d) =>
+          !(
+            d.rider_id === riderId &&
+            d.card_number === cardNumber &&
+            (target.docType ? d.doc_type === target.docType : d.label === target.label)
+          ),
+      ),
+    );
+    removeRiderFn({ data: { target, cardNumber, riderId } })
+      .then(() => toast.success(t("operatingCards.toastRemoveRiderSuccess")))
+      .catch((err) => toast.error(errText(err, t("operatingCards.toastRemoveRiderFailed"))))
+      .finally(() => invalidateCards());
   };
 
   // The card's own file: through a rider on it, or the unassigned card's file.
@@ -1662,6 +1675,13 @@ function AdminOperatingCards() {
           t={t}
         />
       )}
+      <RiderQuickViewDialog
+        rider={quickViewRider}
+        onOpenChange={(v) => !v && setQuickViewRider(null)}
+        onView={handleView}
+        onDownload={handleDownload}
+        t={t}
+      />
       <AlertDialog open={!!removingRider} onOpenChange={(v) => !v && setRemovingRider(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -1940,17 +1960,40 @@ function AdminOperatingCards() {
                                         key={`${r.riderId}:${r.docType}`}
                                         className="flex min-w-0 items-center gap-1"
                                       >
-                                        <div className="min-w-0 flex-1">
-                                          <span className="text-sm font-medium">{r.riderName}</span>{" "}
-                                          <span className="font-mono text-xs text-muted-foreground">
-                                            {r.idText}
-                                          </span>
-                                          {r.area && (
-                                            <span className="ms-1.5 text-xs text-muted-foreground">
-                                              · {r.area}
+                                        <button
+                                          type="button"
+                                          className="min-w-0 flex-1 rounded px-1 text-start hover:bg-muted"
+                                          title={t("operatingCards.openRiderHint")}
+                                          onMouseEnter={() =>
+                                            prefetchRiderQuickView(queryClient, r.riderId)
+                                          }
+                                          onClick={() =>
+                                            setQuickViewRider({
+                                              riderId: r.riderId,
+                                              riderName: r.riderName,
+                                              iqamaNumber: r.iqamaNumber,
+                                              idNumber: r.idNumber,
+                                              area: r.area,
+                                            })
+                                          }
+                                        >
+                                          <div className="text-sm font-medium hover:underline">
+                                            {r.riderName}
+                                          </div>
+                                          <div className="flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
+                                            <span>
+                                              {t("admin.tableIdNumber")}:{" "}
+                                              <span className="font-mono">{r.idNumber || "—"}</span>
                                             </span>
-                                          )}
-                                        </div>
+                                            <span>
+                                              {t("admin.tableIqama")}:{" "}
+                                              <span className="font-mono">
+                                                {r.iqamaNumber || "—"}
+                                              </span>
+                                            </span>
+                                            {r.area && <span>· {r.area}</span>}
+                                          </div>
+                                        </button>
                                         {canDeleteCard && (
                                           <Button
                                             type="button"

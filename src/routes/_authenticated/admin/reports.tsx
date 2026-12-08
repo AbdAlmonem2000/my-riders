@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { DateInputDMY } from "@/components/date-input-dmy";
+import { LookerSyncCard } from "@/components/looker-sync-card";
 import {
   Dialog,
   DialogContent,
@@ -421,12 +422,11 @@ function AdminReports() {
     return [...map.values()];
   }, [dayReports]);
 
-  // Collapsed, not expanded, is what's tracked — so every month starts
-  // expanded (empty set) without needing to wait for the query to resolve
-  // before seeding an initial "expand the first one" state.
-  const [collapsedMonths, setCollapsedMonths] = useState<Set<string>>(new Set());
+  // Expanded months are what's tracked — every month starts closed and
+  // only the ones the user opens are shown.
+  const [expandedMonths, setExpandedMonths] = useState<Set<string>>(new Set());
   const toggleMonthCollapse = (key: string) => {
-    setCollapsedMonths((prev) => {
+    setExpandedMonths((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -797,6 +797,7 @@ function AdminReports() {
 
   return (
     <div className="space-y-6">
+      {canWrite && <LookerSyncCard />}
       {canWrite && (
         <Card className="animate-in fade-in slide-in-from-bottom-2 duration-500 fill-mode-[backwards]">
           <CardHeader>
@@ -938,7 +939,7 @@ function AdminReports() {
               {monthGroups.map((group, gi) => {
                 const ids = group.reports.map((r) => r.id);
                 const allSelected = ids.every((id) => selectedIds.has(id));
-                const collapsed = collapsedMonths.has(group.key);
+                const collapsed = !expandedMonths.has(group.key);
                 return (
                   <div
                     key={group.key}

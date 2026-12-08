@@ -1,7 +1,10 @@
 import {
   BellRing,
   Building2,
+  Calculator,
   ClipboardList,
+  CloudDownload,
+  CreditCard,
   FileSignature,
   FileSpreadsheet,
   FileText,
@@ -36,8 +39,8 @@ export const ABOUT_HERO = {
     en: "Everything your company needs to manage its riders, in one place",
   },
   desc: {
-    ar: "نظام مندوبي منصة متكاملة لشركات التشغيل اللوجستي: ترفع تقارير الأداء والرواتب الشهرية، وتتابع مستندات المناديب وخطاباتهم، وتصل إلى كل مندوب مباشرة على هاتفه، من دون أوراق ولا ملفات متفرقة ولا رسائل ضائعة.",
-    en: "My Rider is an all-in-one platform for logistics operators: upload monthly performance and salary reports, track rider documents and letters, and reach every rider directly on their phone — no paperwork, scattered files or lost messages.",
+    ar: "نظام مندوبي منصة متكاملة لشركات التشغيل اللوجستي: ترفع تقارير الأداء اليومية والشهرية، وتحسب الفواتير والخصومات ورواتب المناديب، وتتابع مستنداتهم وكروت التشغيل وخطاباتهم، وتصل إلى كل مندوب مباشرة على هاتفه، من دون أوراق ولا ملفات متفرقة ولا رسائل ضائعة.",
+    en: "My Rider is an all-in-one platform for logistics operators: upload daily and monthly performance reports, work out invoices, deductions and rider salaries, track documents, operating cards and letters, and reach every rider directly on their phone — no paperwork, scattered files or lost messages.",
   },
   primaryCta: { ar: "دخول الإدارة", en: "Admin login" },
   secondaryCta: { ar: "استعلام مندوب", en: "Rider lookup" },
@@ -46,15 +49,18 @@ export const ABOUT_HERO = {
 export const ABOUT_HIGHLIGHTS: { icon: LucideIcon; label: Localized }[] = [
   {
     icon: FileSpreadsheet,
-    label: { ar: "تقرير الشهر من ملف واحد", en: "A month's report from a single file" },
+    label: { ar: "تقارير يومية وشهرية من ملف واحد", en: "Daily and monthly reports from one file" },
   },
   {
     icon: Users,
     label: { ar: "مطابقة تلقائية للمناديب", en: "Riders matched automatically" },
   },
   {
-    icon: BellRing,
-    label: { ar: "إشعارات على هاتف المندوب", en: "Notifications on the rider's phone" },
+    icon: Calculator,
+    label: {
+      ar: "فواتير ورواتب وخصومات مربوطة ببعض",
+      en: "Linked invoices, salaries and deductions",
+    },
   },
   {
     icon: Smartphone,
@@ -109,6 +115,26 @@ export const ABOUT_PROBLEM = {
         en: "An official letter with logo, stamp and signature lands on the rider's page instantly",
       },
     },
+    {
+      problem: {
+        ar: "رواتب تُحسب يدويًا في Excel مع السلف والمديونيات",
+        en: "Salaries worked out by hand in Excel, with advances and debts on the side",
+      },
+      solution: {
+        ar: "الفواتير والخصومات والرواتب مربوطة ببعض، والمتبقي على كل مندوب يترحّل وحده للشهر التالي",
+        en: "Invoices, deductions and salaries are linked, and what each rider still owes carries over to the next month on its own",
+      },
+    },
+    {
+      problem: {
+        ar: "تنزيل تقارير المنصة كل يوم ورفعها بإيدك",
+        en: "Downloading the platform's reports every day and uploading them by hand",
+      },
+      solution: {
+        ar: "سحب تلقائي من Looker Studio كل يوم، وزر لسحب أي يوم من جديد وقتما تريد",
+        en: "An automatic daily pull from Looker Studio, plus a button to re-pull any day whenever you want",
+      },
+    },
   ] satisfies { problem: Localized; solution: Localized }[],
 };
 
@@ -153,10 +179,10 @@ export const ABOUT_FEATURES_TITLE = {
 export const ABOUT_FEATURES: AboutFeature[] = [
   {
     icon: FileSpreadsheet,
-    title: { ar: "تقارير الأداء والرواتب الشهرية", en: "Monthly performance and salary reports" },
+    title: { ar: "التقارير اليومية والشهرية", en: "Daily and monthly reports" },
     intro: {
-      ar: "ارفع ملف الشهر وسيتولى النظام الباقي، ومهما كان شكل الأعمدة في ملفك.",
-      en: "Upload the month's file and the system does the rest, whatever your columns look like.",
+      ar: "ارفع ملف اليوم أو الشهر وسيتولى النظام الباقي، ومهما كان شكل الأعمدة في ملفك.",
+      en: "Upload the day's or the month's file and the system does the rest, whatever your columns look like.",
     },
     points: [
       {
@@ -179,11 +205,52 @@ export const ABOUT_FEATURES: AboutFeature[] = [
         ar: "الاحتفاظ بكل ملف على حدة لتنزيله أو حذفه لاحقًا، وإضافة ملاحظة على كل تقرير",
         en: "Every file is kept separately so it can be downloaded or deleted later, and each report can carry a note",
       },
+      {
+        ar: "تقارير يومية مرتبة في مجموعات حسب الشهر تفتح منها ما تريد، وصفحة مستقلة للتقارير الشهرية",
+        en: "Daily reports grouped by month, opening only the ones you want, and a separate page for monthly reports",
+      },
+      {
+        ar: "حفظ صور التحقق اليومية لكل مندوب من شيت الصور تلقائيًا",
+        en: "Each rider's daily verification photos are saved automatically from the photo sheet",
+      },
+      {
+        ar: "إخفاء أعمدة معيّنة من التقرير عن المناديب مع بقائها ظاهرة للإدارة",
+        en: "Hide chosen report columns from riders while the admin still sees them",
+      },
+    ],
+  },
+  {
+    icon: CloudDownload,
+    title: { ar: "سحب تلقائي من Looker Studio", en: "Automatic pull from Looker Studio" },
+    intro: {
+      ar: "للشركات التي تصلها تقاريرها اليومية على Looker Studio: التقرير يُسحب ويُرفع وحده.",
+      en: "For companies whose daily reports live in Looker Studio: the report is pulled and uploaded on its own.",
+    },
+    points: [
+      {
+        ar: "سحب تقارير كل يوم تلقائيًا ودمج شيتاتها (الأداء، المسافات، الجودة، الصور) في تقرير اليوم",
+        en: "Each day's reports are pulled automatically and their sheets (performance, distance, quality, photos) merged into the day's report",
+      },
+      {
+        ar: "زر «اسحب الآن» لسحب الأيام الناقصة فورًا دون انتظار الموعد",
+        en: 'A "pull now" button to fetch missing days immediately, without waiting for the schedule',
+      },
+      {
+        ar: "إعادة سحب أي يوم بعد تعديلات المنصة، ويُستبدل تقريره القديم بالجديد",
+        en: "Re-pull any day after the platform corrects it, replacing that day's old report",
+      },
+      {
+        ar: "حالة كل طلب سحب أمامك، مع إمكانية مسح السجل",
+        en: "Every pull request's status in front of you, with the option to clear the history",
+      },
     ],
   },
   {
     icon: LayoutDashboard,
-    title: { ar: "لوحة النظرة العامة والتحليلات", en: "Overview dashboard and analytics" },
+    title: {
+      ar: "لوحة النظرة العامة اليومية والشهرية",
+      en: "Daily and monthly overview dashboards",
+    },
     intro: {
       ar: "صورة سريعة عن أداء الشركة بالكامل، ثم تفاصيل أي مندوب بضغطة واحدة.",
       en: "A quick picture of the whole company's performance, then any rider's details in one click.",
@@ -204,6 +271,55 @@ export const ABOUT_FEATURES: AboutFeature[] = [
       {
         ar: "تصدير تفاصيل المندوب الشهرية بصيغة PDF على ورق الشركة الرسمي",
         en: "Export a rider's monthly details as a PDF on the company's official letterhead",
+      },
+      {
+        ar: "اختيار أي فترة ومقارنتها تلقائيًا بالفترة السابقة لها، مع فلترة بالمنطقة",
+        en: "Pick any period and compare it automatically with the one before it, with area filters",
+      },
+      {
+        ar: "جدول موحّد لكل المناديب بالأعمدة التي تختارها وبحث سريع، والضغط على مندوب يفلتر اللوحة كلها عليه",
+        en: "One riders table with the columns you choose and quick search; clicking a rider filters the whole dashboard to them",
+      },
+      {
+        ar: "تصدير Excel مع اختيار الأعمدة التي تريد تنزيلها، وإعدادات عرض محفوظة لكل الشركة",
+        en: "Excel export with the columns you choose, and display settings saved for the whole company",
+      },
+    ],
+  },
+  {
+    icon: Calculator,
+    title: {
+      ar: "الحسابات: الفواتير والخصومات والرواتب",
+      en: "Accounts: invoices, deductions and salaries",
+    },
+    intro: {
+      ar: "من فاتورة المنصة إلى صافي راتب كل مندوب، في صفحات مربوطة ببعض بدل جداول متفرقة.",
+      en: "From the platform's invoice to each rider's net salary, in linked pages instead of scattered spreadsheets.",
+    },
+    points: [
+      {
+        ar: "فواتير شهرية لكل منصة، ترفع شيتاتها وتحدد كل عمود: إضافة أو خصم أو يُتجاهل من الإجمالي",
+        en: "Monthly invoices per platform: upload their sheets and mark each column as an addition, a deduction or ignored",
+      },
+      {
+        ar: "أعمدة محسوبة بمعادلات، مثل سعر الطلب = الإجمالي ÷ عدد الطلبات، مع إمكانية تعديل القيمة لمندوب بعينه",
+        en: "Formula columns, such as order price = total ÷ orders, with the option to override the value for a specific rider",
+      },
+      {
+        ar: "أعمدة يدوية تُعبّأ لكل المناديب دفعة واحدة، وتعديل أي خانة فورًا مع تحديث الإجمالي",
+        en: "Manual columns filled for every rider at once, and any cell edited instantly with the total updated",
+      },
+      {
+        ar: "خصومات الشركة كالسلف والمديونيات السابقة وأي خصم تضيفه، برصيد لكل مندوب غير مربوط بشهر",
+        en: "Company deductions such as advances, previous debts and any you add, with a balance per rider not tied to a month",
+      },
+      {
+        ar: "صفحة الرواتب: صافي الفواتير ناقص الخصومات التي تختارها كل شهر وبالنسبة التي تحددها، والمتبقي يترحّل وحده",
+        en: "Salaries page: net of all invoices minus the deductions you pick each month at the percentage you set, with the rest carried over",
+      },
+      {
+        ar: "الراتب السالب يُسجَّل مديونية تلقائيًا، وتقرير خصومات يبيّن ما خُصم من كل مندوب شهرًا بشهر وما تبقّى عليه",
+        en: "A negative salary is recorded as a debt automatically, and a deductions report shows what was taken from each rider month by month and what's left",
       },
     ],
   },
@@ -246,10 +362,6 @@ export const ABOUT_FEATURES: AboutFeature[] = [
         en: "Store the Iqama photo, driving licence, driver card, operating card, vehicle registration, health certificate and personal photo",
       },
       {
-        ar: "بطاقة تشغيل إضافية بالقاعدة نفسها: حتى ثلاثة مناديب على البطاقة الواحدة وفي المنطقة ذاتها",
-        en: "An extra operating card under the same rule: up to three riders per card, all in the same area",
-      },
-      {
         ar: "إضافة مستندات مخصّصة بأسماء من اختيارك لأي مندوب",
         en: "Add custom documents with names of your choosing to any rider",
       },
@@ -258,8 +370,42 @@ export const ABOUT_FEATURES: AboutFeature[] = [
         en: "A clear status for each document (valid, expiring soon, expired) and an alert badge in the sidebar",
       },
       {
+        ar: "صفحة لتنبيهات الانتهاء، وكل مستخدم يحدد قبلها بكم يوم يصله التنبيه",
+        en: "An expiry alerts page, with each user choosing how many days ahead they're warned",
+      },
+      {
         ar: "التحكم فيمن يرفع ويعدّل ومن يكتفي بالاطلاع والتنزيل",
         en: "Control who can upload and edit and who can only view and download",
+      },
+    ],
+  },
+  {
+    icon: CreditCard,
+    title: { ar: "كروت التشغيل", en: "Operating cards" },
+    intro: {
+      ar: "كل كروت التشغيل ومن عليها من المناديب في صفحة واحدة.",
+      en: "Every operating card and the riders on it, on one page.",
+    },
+    points: [
+      {
+        ar: "صف لكل رقم كرت يعرض المناديب المسجّلين عليه بالاسم والإقامة والـ ID، وتمييز الكرت الذي عليه أكثر من ثلاثة",
+        en: "A row per card number listing its riders by name, Iqama and ID, with cards holding more than three riders highlighted",
+      },
+      {
+        ar: "الضغط على أي مندوب يعرض بياناته ومستنداته في نافذة سريعة بدون مغادرة الصفحة",
+        en: "Clicking a rider opens their details and documents in a quick view without leaving the page",
+      },
+      {
+        ar: "رفع كروت كثيرة من ملف Excel، وكروت غير مسندة لأحد تنتظر أول مندوب",
+        en: "Upload many cards from an Excel file, and keep unassigned cards waiting for their first rider",
+      },
+      {
+        ar: "أنواع كروت مخصّصة، وفلترة بالنوع والمنطقة والحالة، وتحديد كروت لحذفها أو تصديرها",
+        en: "Custom card types, filters by type, area and status, and selecting cards to delete or export",
+      },
+      {
+        ar: "صلاحيات منفصلة للعرض والرفع والتصدير والحذف",
+        en: "Separate permissions to view, upload, export and delete",
       },
     ],
   },
@@ -388,6 +534,10 @@ export const ABOUT_FEATURES: AboutFeature[] = [
         en: "Limit a user to certain areas so they only see those areas' riders and documents",
       },
       {
+        ar: "أو حصره في مناديب محددين بالاسم، وصلاحيات مستقلة للحسابات وكروت التشغيل وتعديل إعدادات اللوحة",
+        en: "Or limit them to specific riders, with separate permissions for accounts, operating cards and editing dashboard settings",
+      },
+      {
         ar: "صفحة «حسابي» ليرى كل مستخدم صلاحياته ويغيّر كلمة مروره بنفسه",
         en: "A “My account” page where each user sees their permissions and changes their own password",
       },
@@ -416,6 +566,10 @@ export const ABOUT_FEATURES: AboutFeature[] = [
       {
         ar: "عرض الخطابات الرسمية وطباعتها، وقراءة الإشعارات والإنذارات",
         en: "View and print official letters, and read notices and warnings",
+      },
+      {
+        ar: "تحديث صورته الشخصية وتجديد الإقامة ورخصة القيادة بنفسه من صفحته",
+        en: "Update their own photo and renew their Iqama and driving licence from their page",
       },
     ],
   },
@@ -564,6 +718,26 @@ export const ABOUT_FAQ = {
       a: {
         ar: "نعم. النظام مصمّم للجوال أولًا، ويمكن تثبيته على الشاشة الرئيسية ليعمل كتطبيق، مع دعم إشعارات الهاتف.",
         en: "Yes. It's designed mobile-first and can be added to the home screen to work like an app, with phone notification support.",
+      },
+    },
+    {
+      q: {
+        ar: "هل يحسب النظام رواتب المناديب؟",
+        en: "Does the system work out rider salaries?",
+      },
+      a: {
+        ar: "نعم. ترفع فواتير المنصات في قسم الحسابات، وتسجّل خصومات الشركة كالسلف والمديونيات، ثم تختار في صفحة الرواتب ما يُخصم كل شهر وبأي نسبة. النظام يحسب صافي كل مندوب ويرحّل المتبقي والراتب السالب تلقائيًا.",
+        en: "Yes. Upload the platforms' invoices under Accounts, record company deductions such as advances and debts, then choose on the Salaries page what to deduct each month and at what percentage. The system works out each rider's net and carries over what's left, including a negative salary, automatically.",
+      },
+    },
+    {
+      q: {
+        ar: "هل يمكن سحب التقارير من Looker Studio تلقائيًا؟",
+        en: "Can reports be pulled from Looker Studio automatically?",
+      },
+      a: {
+        ar: "نعم، للشركات التي تصلها تقاريرها على Looker Studio. يُسحب تقرير كل يوم ويُرفع وحده، وفي صفحة التقارير زر للسحب الفوري وآخر لإعادة سحب أي يوم واستبدال تقريره.",
+        en: "Yes, for companies whose reports live in Looker Studio. Each day's report is pulled and uploaded on its own, and the Reports page has a button to pull right away and another to re-pull any day and replace its report.",
       },
     },
     {

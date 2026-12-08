@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { listCustomOperatingCardLabels } from "@/lib/operating-cards.functions";
 import { toast } from "sonner";
 import {
@@ -101,7 +101,12 @@ import { formatDate } from "@/lib/date-format";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
 import { useViewMode } from "@/lib/use-view-mode";
 
+// ?rider=<id> opens that rider's documents (and their registered details)
+// straight away — how a click on a rider elsewhere (e.g. the Operating Cards
+// page) lands on them.
 export const Route = createFileRoute("/_authenticated/admin/documents")({
+  validateSearch: (search: Record<string, unknown>): { rider?: string } =>
+    typeof search.rider === "string" && search.rider ? { rider: search.rider } : {},
   component: AdminDocuments,
 });
 
@@ -113,6 +118,46 @@ interface RiderRow {
   photo_url: string | null;
   photo_rotation: number;
   area: string | null;
+  extra?: unknown;
+}
+
+// Everything the Riders page has on file for this rider — the fixed fields
+// plus whatever extra columns the company keeps per rider.
+function RiderDetailsSection({
+  rider,
+  t,
+}: {
+  rider: RiderRow;
+  t: (key: TranslationKey) => string;
+}) {
+  const extra =
+    rider.extra && typeof rider.extra === "object" && !Array.isArray(rider.extra)
+      ? Object.entries(rider.extra as Record<string, unknown>).filter(
+          ([, v]) => v !== null && v !== undefined && String(v).trim() !== "",
+        )
+      : [];
+  const fields: [string, string, boolean][] = [
+    [t("admin.riderNameLabel"), rider.rider_name || "—", false],
+    [t("admin.tableIqama"), rider.iqama_number || "—", true],
+    [t("admin.tableIdNumber"), rider.id_number || "—", true],
+    [t("admin.riderAreaLabel"), rider.area || "—", false],
+    ...extra.map(([k, v]): [string, string, boolean] => [k, String(v), false]),
+  ];
+  return (
+    <div className="rounded-lg border p-3">
+      <div className="mb-2 text-sm font-medium">{t("documents.riderDetailsTitle")}</div>
+      <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 text-sm sm:grid-cols-2">
+        {fields.map(([label, value, mono], i) => (
+          <div key={i} className="flex min-w-0 gap-2">
+            <dt className="shrink-0 text-muted-foreground">{label}:</dt>
+            <dd className={"min-w-0 break-words font-medium" + (mono ? " font-mono" : "")}>
+              {value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
 }
 
 interface DocRow {
@@ -730,7 +775,11 @@ function RiderDocumentsDialog({
   onDelete,
   onView,
   onDownload,
+  defaultOpen = false,
+  onClose,
 }: {
+  defaultOpen?: boolean;
+  onClose?: () => void;
   rider: RiderRow;
   docs: DocRow[];
   allCardDocs: DocRow[];
@@ -743,7 +792,11 @@ function RiderDocumentsDialog({
   onView: (docType: string) => void;
   onDownload: (docType: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(defaultOpen);
+  const setOpen = (v: boolean) => {
+    setOpenState(v);
+    if (!v) onClose?.();
+  };
   const docsByType = useMemo(() => {
     const m = new Map<string, DocRow>();
     for (const d of docs) m.set(d.doc_type, d);
@@ -773,6 +826,7 @@ function RiderDocumentsDialog({
           <DialogDescription>{t("documents.dialogDesc")}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
+          <RiderDetailsSection rider={rider} t={t} />
           {DOCUMENTS_PAGE_DOC_TYPES.map((dt) => (
             <DocumentSlot
               key={dt}
@@ -963,7 +1017,23 @@ function AdminDocuments() {
     [ridersQuery.data],
   );
 
+  const { rider: focusRiderId } = Route.useSearch();
+  const navigate = Route.useNavigate();
   const [search, setSearch] = useState("");
+  // Arriving with ?rider=<id>: narrow the list to that rider (so their card
+  // is on screen) once the roster has loaded; their dialog opens itself via
+  // defaultOpen below.
+  const focusAppliedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusRiderId || focusAppliedRef.current === focusRiderId) return;
+    const r = ridersQuery.data?.find((x) => x.id === focusRiderId);
+    if (!r) return;
+    focusAppliedRef.current = focusRiderId;
+    setSearch(r.iqama_number || r.id_number || r.rider_name || "");
+  }, [focusRiderId, ridersQuery.data]);
+  const clearFocusRider = () => {
+    if (focusRiderId) navigate({ search: {}, replace: true });
+  };
   const [statusFilter, setStatusFilter] = useState<"all" | DocStatus>("all");
   // Only meaningful when statusFilter === "missing" — narrows "has
   // something missing" down to "is specifically missing THIS type"
@@ -1304,6 +1374,8 @@ function AdminDocuments() {
                               <TableCell className="text-end">
                                 <RiderDocumentsDialog
                                   rider={r}
+                                  defaultOpen={r.id === focusRiderId}
+                                  onClose={clearFocusRider}
                                   docs={docsByRider.get(r.id) ?? []}
                                   allCardDocs={allCardDocs}
                                   savingDocType={savingRiderId === r.id ? savingDocType : null}
@@ -1434,6 +1506,8 @@ function AdminDocuments() {
                         <div className="mt-4 w-full">
                           <RiderDocumentsDialog
                             rider={r}
+                            defaultOpen={r.id === focusRiderId}
+                            onClose={clearFocusRider}
                             docs={docsByRider.get(r.id) ?? []}
                             allCardDocs={allCardDocs}
                             savingDocType={savingRiderId === r.id ? savingDocType : null}

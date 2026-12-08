@@ -1,6 +1,6 @@
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   ArrowRight,
@@ -10,6 +10,7 @@ import {
   MoreVertical,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   Upload,
@@ -72,6 +73,8 @@ import {
   computeInvoiceRowTotal,
   applyFormulas,
   formulaLabel,
+  formulaOverrideKey,
+  isFormulaOverrideKey,
   addInvoiceFormulaColumn,
   deleteInvoiceColumn,
   updateInvoiceColumn,
@@ -106,7 +109,10 @@ import {
 } from "@/components/accounts/shared";
 import { RiderCount } from "@/components/accounts/page-header";
 
-export function InvoiceRowLine({
+// Memoized: saving one cell patches only that row in the query cache, so
+// every other row (hundreds of them, each full of inputs) is skipped instead
+// of re-rendering the whole table after every edit.
+export const InvoiceRowLine = memo(function InvoiceRowLine({
   row,
   columns,
   columnRoles,
@@ -122,17 +128,24 @@ export function InvoiceRowLine({
   canEdit: boolean;
   selected: boolean;
   onToggleSelect: (rowId: string, checked: boolean) => void;
-  onSaveCell: (rowId: string, columnName: string, value: string) => Promise<void>;
+  onSaveCell: (rowId: string, columnName: string, value: string) => void;
   t: (key: TranslationKey) => string;
 }) {
+  // Keyed by column name for a plain column, and by its override key (see
+  // formulaOverrideKey) for a calculated one — "" there means "use the
+  // formula".
   const [cellValues, setCellValues] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
     for (const c of columns) {
-      if (!c.formula) init[c.columnName] = String(row.data[c.columnName] ?? "");
+      const key = c.formula ? formulaOverrideKey(c.columnName) : c.columnName;
+      init[key] = String(row.data[key] ?? "");
     }
     return init;
   });
-  const [savingCell, setSavingCell] = useState<string | null>(null);
+  // The calculated cell being edited, and what it showed when focused — so
+  // clicking into one and out again without changing anything never turns
+  // the formula's own result into a fixed override.
+  const [focused, setFocused] = useState<{ key: string; seed: string } | null>(null);
 
   // What the total should reflect RIGHT NOW — the saved data overlaid with
   // whatever's currently typed in the cells (even before it's blurred and
@@ -148,16 +161,44 @@ export function InvoiceRowLine({
     [mergedData, columnRoles],
   );
 
-  const handleBlurCell = async (columnName: string) => {
-    const value = cellValues[columnName] ?? "";
-    const original = String(row.data[columnName] ?? "");
+  const save = (key: string, value: string) => {
+    const original = String(row.data[key] ?? "");
     if (value === original) return;
-    setSavingCell(columnName);
-    try {
-      await onSaveCell(row.id, columnName, value);
-    } finally {
-      setSavingCell(null);
+    onSaveCell(row.id, key, value);
+  };
+
+  const handleFormulaFocus = (columnName: string) => {
+    const key = formulaOverrideKey(columnName);
+    const current = cellValues[key] ?? "";
+    const seed =
+      current !== ""
+        ? current
+        : mergedData[columnName] === undefined
+          ? ""
+          : String(mergedData[columnName]);
+    setCellValues((prev) => ({ ...prev, [key]: seed }));
+    setFocused({ key, seed });
+  };
+
+  const handleFormulaBlur = (columnName: string) => {
+    const key = formulaOverrideKey(columnName);
+    const value = (cellValues[key] ?? "").trim();
+    const unchanged = focused?.key === key && value === focused.seed.trim();
+    setFocused(null);
+    if (unchanged) {
+      // Back to whatever was saved — the formula itself when there's no
+      // override yet.
+      setCellValues((prev) => ({ ...prev, [key]: String(row.data[key] ?? "") }));
+      return;
     }
+    setCellValues((prev) => ({ ...prev, [key]: value }));
+    save(key, value);
+  };
+
+  const resetOverride = (columnName: string) => {
+    const key = formulaOverrideKey(columnName);
+    setCellValues((prev) => ({ ...prev, [key]: "" }));
+    save(key, "");
   };
 
   return (
@@ -178,42 +219,84 @@ export function InvoiceRowLine({
           t={t}
         />
       </TableCell>
-      {columns.map((c) =>
-        c.formula ? (
-          <TableCell
-            key={c.columnName}
-            className="bg-muted/40 px-2 text-xs font-medium whitespace-nowrap"
-            dir="ltr"
-          >
-            {mergedData[c.columnName] === undefined
-              ? "—"
-              : Number(mergedData[c.columnName]).toLocaleString()}
-          </TableCell>
-        ) : (
-          <TableCell key={c.columnName} className="p-1">
-            <div className="flex items-center gap-1">
-              <Input
-                value={cellValues[c.columnName] ?? ""}
-                onChange={(e) =>
-                  setCellValues((prev) => ({ ...prev, [c.columnName]: e.target.value }))
+      {columns.map((c) => {
+        if (c.formula) {
+          const key = formulaOverrideKey(c.columnName);
+          const isFocused = focused?.key === key;
+          const overridden = !isFocused && (cellValues[key] ?? "") !== "";
+          const computed = mergedData[c.columnName];
+          const shown = isFocused
+            ? (cellValues[key] ?? "")
+            : computed === undefined
+              ? ""
+              : Number(computed).toLocaleString();
+          if (!canEdit) {
+            return (
+              <TableCell
+                key={c.columnName}
+                className={
+                  "px-2 text-xs font-medium whitespace-nowrap " +
+                  (overridden ? "bg-amber-100 dark:bg-amber-950/40" : "bg-muted/40")
                 }
-                onBlur={() => handleBlurCell(c.columnName)}
-                disabled={!canEdit}
-                className="h-7 w-24 text-xs"
-              />
-              {savingCell === c.columnName && (
-                <Loader2 className="h-3 w-3 shrink-0 animate-spin text-muted-foreground" />
-              )}
-            </div>
+                dir="ltr"
+              >
+                {shown || "—"}
+              </TableCell>
+            );
+          }
+          return (
+            <TableCell key={c.columnName} className="p-1">
+              <div className="flex items-center gap-1">
+                <Input
+                  value={shown}
+                  placeholder="—"
+                  onFocus={() => handleFormulaFocus(c.columnName)}
+                  onChange={(e) => setCellValues((prev) => ({ ...prev, [key]: e.target.value }))}
+                  onBlur={() => handleFormulaBlur(c.columnName)}
+                  title={
+                    overridden ? t("invoices.formulaOverrideHint") : t("invoices.formulaEditHint")
+                  }
+                  className={
+                    "h-7 w-24 text-xs font-medium " +
+                    (overridden
+                      ? "border-amber-400 bg-amber-50 dark:bg-amber-950/40"
+                      : "bg-muted/40")
+                  }
+                />
+                {overridden && (
+                  <button
+                    type="button"
+                    onClick={() => resetOverride(c.columnName)}
+                    title={t("invoices.formulaOverrideReset")}
+                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </TableCell>
+          );
+        }
+        return (
+          <TableCell key={c.columnName} className="p-1">
+            <Input
+              value={cellValues[c.columnName] ?? ""}
+              onChange={(e) =>
+                setCellValues((prev) => ({ ...prev, [c.columnName]: e.target.value }))
+              }
+              onBlur={() => save(c.columnName, cellValues[c.columnName] ?? "")}
+              disabled={!canEdit}
+              className="h-7 w-24 text-xs"
+            />
           </TableCell>
-        ),
-      )}
+        );
+      })}
       <TableCell className="text-xs font-bold whitespace-nowrap" dir="ltr">
         {total.toLocaleString()}
       </TableCell>
     </TableRow>
   );
-}
+});
 
 export function InvoiceDetail({
   invoiceId,
@@ -371,28 +454,60 @@ export function InvoiceDetail({
     }
   };
 
-  const handleCellSave = async (rowId: string, columnName: string, value: string) => {
-    try {
-      await updateCellFn({ data: { rowId, data: { [columnName]: value } } });
-      queryClient.setQueryData(
-        detailQueryKey,
-        (old: Awaited<ReturnType<typeof getInvoiceDetail>> | undefined) =>
-          old
-            ? {
-                ...old,
-                rows: old.rows.map((r) =>
-                  r.id === rowId ? { ...r, data: { ...r.data, [columnName]: value } } : r,
-                ),
-              }
-            : old,
-      );
-      invalidateSummary();
-    } catch (err) {
-      toast.error(errText(err, t("invoices.toastCellSaveFailed")));
-      queryClient.invalidateQueries({ queryKey: detailQueryKey });
-      throw err;
-    }
+  // Optimistic: the cell (and the row's total) already show the new value,
+  // so the cache is patched right away and the save runs in the background
+  // — nothing waits on the round-trip. On failure the table re-syncs from
+  // the server so it never keeps showing a value that wasn't saved.
+  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const handleCellSaveImpl = (rowId: string, columnName: string, value: string) => {
+    queryClient.setQueryData(
+      detailQueryKey,
+      (old: Awaited<ReturnType<typeof getInvoiceDetail>> | undefined) =>
+        old
+          ? {
+              ...old,
+              rows: old.rows.map((r) => {
+                if (r.id !== rowId) return r;
+                const data = { ...r.data };
+                if (value === "" && isFormulaOverrideKey(columnName)) delete data[columnName];
+                else data[columnName] = value;
+                return { ...r, data };
+              }),
+            }
+          : old,
+    );
+    // Saves go out one at a time, in the order they were made — a fast run
+    // of edits (tabbing across a row) never has several writes to the same
+    // row racing each other, where a later one could read the row before an
+    // earlier one landed and quietly put the old value back. A failed save
+    // is retried once before giving up.
+    const send = () => updateCellFn({ data: { rowId, data: { [columnName]: value } } });
+    saveQueueRef.current = saveQueueRef.current
+      .then(() => send().catch(() => send()))
+      .then(() => invalidateSummary())
+      .catch(async (err) => {
+        toast.error(errText(err, t("invoices.toastCellSaveFailed")));
+        await queryClient.invalidateQueries({ queryKey: detailQueryKey });
+        setRowsVersion((v) => v + 1);
+      });
   };
+  // Stable identities, so the memoized rows don't all re-render whenever
+  // this component does.
+  const cellSaveRef = useRef(handleCellSaveImpl);
+  cellSaveRef.current = handleCellSaveImpl;
+  const handleCellSave = useCallback(
+    (rowId: string, columnName: string, value: string) =>
+      cellSaveRef.current(rowId, columnName, value),
+    [],
+  );
+  const handleToggleRow = useCallback((rowId: string, checked: boolean) => {
+    setSelectedRows((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(rowId);
+      else next.delete(rowId);
+      return next;
+    });
+  }, []);
 
   const handleAddColumn = async (input: {
     columnName: string;
@@ -791,7 +906,7 @@ export function InvoiceDetail({
                                           <Pencil className="h-3.5 w-3.5" />
                                           {t("invoices.editColumn")}
                                         </DropdownMenuItem>
-                                        {c.isManual && (
+                                        {(c.isManual || c.formula) && (
                                           <DropdownMenuItem
                                             onClick={() => setFillColumn(c.columnName)}
                                           >
@@ -918,14 +1033,7 @@ export function InvoiceDetail({
                               columnRoles={columnRoles}
                               canEdit={canEdit}
                               selected={selectedRows.has(r.id)}
-                              onToggleSelect={(rowId, checked) =>
-                                setSelectedRows((prev) => {
-                                  const next = new Set(prev);
-                                  if (checked) next.add(rowId);
-                                  else next.delete(rowId);
-                                  return next;
-                                })
-                              }
+                              onToggleSelect={handleToggleRow}
                               onSaveCell={handleCellSave}
                               t={t}
                             />

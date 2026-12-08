@@ -128,8 +128,10 @@ async function getCallerCompany(
   supabase: ReturnType<typeof getSupabaseFromContext>,
   userId: string,
 ) {
-  const { data: isSuper } = await supabase.rpc("is_super_admin", { _user_id: userId });
-  const { data: companyId } = await supabase.rpc("get_user_company", { _user_id: userId });
+  const [{ data: isSuper }, { data: companyId }] = await Promise.all([
+    supabase.rpc("is_super_admin", { _user_id: userId }),
+    supabase.rpc("get_user_company", { _user_id: userId }),
+  ]);
   return { isSuperAdmin: !!isSuper, companyId: (companyId as string | null) ?? null };
 }
 
@@ -908,10 +910,6 @@ export interface DashboardFiltersPeriod {
   metricColumns: string[];
   donutColumn: string | null;
   barColumn: string | null;
-  // Which column the working-hours alert reads as "hours worked" — only
-  // meaningful on the daily scope (that alert has no monthly equivalent),
-  // but kept on the shared period shape like every other picker here.
-  hoursColumn: string | null;
 }
 // Keyed by period ("<year>-<month>", the month the filter was picked for —
 // see persistDashboardFilters in each dashboard page) within each scope, so
@@ -927,7 +925,6 @@ export const EMPTY_DASHBOARD_FILTERS_PERIOD: DashboardFiltersPeriod = {
   metricColumns: [],
   donutColumn: null,
   barColumn: null,
-  hoursColumn: null,
 };
 
 // The company's one shared dashboard_filters jsonb blob, tolerant of
@@ -943,7 +940,6 @@ function parseDashboardFilters(raw: unknown): DashboardFilters {
       metricColumns: Array.isArray(s.metricColumns) ? s.metricColumns.map(String) : [],
       donutColumn: typeof s.donutColumn === "string" ? s.donutColumn : null,
       barColumn: typeof s.barColumn === "string" ? s.barColumn : null,
-      hoursColumn: typeof s.hoursColumn === "string" ? s.hoursColumn : null,
     };
   };
   const parseScope = (v: unknown): Record<string, DashboardFiltersPeriod> => {
@@ -972,17 +968,20 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
     // (report uploads, roster uploads, ...) and must stay admin-only, so
     // staff detection is done here instead, as a separate, additive check
     // that only affects what this client-facing "who am I" endpoint reports.
-    const { isSuperAdmin, companyId: adminCompanyId } = await getCallerCompany(supabase, userId);
-
-    // Own row only ("Users can read their own roles" RLS policy) — used for
-    // the "Hello, <name>" greeting and the staff self-service account page.
-    // Most rows (companies created before this feature, or a real admin who
-    // never set one) simply have no name yet.
-    const { data: myRoleRow } = await supabase
-      .from("user_roles")
-      .select("display_name, expiry_notify_days")
-      .eq("user_id", userId)
-      .maybeSingle();
+    //
+    // Own user_roles row only ("Users can read their own roles" RLS policy)
+    // — used for the "Hello, <name>" greeting and the staff self-service
+    // account page. Most rows (companies created before this feature, or a
+    // real admin who never set one) simply have no name yet. Fetched
+    // together with the company lookup: every page waits on this endpoint.
+    const [{ isSuperAdmin, companyId: adminCompanyId }, { data: myRoleRow }] = await Promise.all([
+      getCallerCompany(supabase, userId),
+      supabase
+        .from("user_roles")
+        .select("display_name, expiry_notify_days")
+        .eq("user_id", userId)
+        .maybeSingle(),
+    ]);
     const displayName = (myRoleRow?.display_name as string | null) ?? null;
     const personalExpiryNotifyDays = (myRoleRow?.expiry_notify_days as number | null) ?? null;
 
