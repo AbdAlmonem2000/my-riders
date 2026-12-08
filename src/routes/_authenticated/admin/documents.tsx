@@ -29,6 +29,7 @@ import { DateInputDMY } from "@/components/date-input-dmy";
 import { AreaFilterPicker } from "@/components/area-filter-picker";
 import { UserFilterPicker } from "@/components/user-filter-picker";
 import { RiderPhoto } from "@/components/rider-photo";
+import { BulkDocumentsUpload } from "@/components/bulk-documents-upload";
 import { ViewModeToggle } from "@/components/view-mode-toggle";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1206,7 +1207,24 @@ function AdminDocuments() {
               </p>
             )}
           </div>
-          <ViewModeToggle mode={viewMode} onChange={setViewMode} />
+          <div className="flex flex-wrap items-center gap-2">
+            {canWrite && (ridersQuery.data?.length ?? 0) > 0 && (
+              <BulkDocumentsUpload
+                riders={ridersQuery.data ?? []}
+                docs={docsQuery.data ?? []}
+                companyId={adminCheck.data?.companyId}
+                t={t}
+                onUploaded={() => {
+                  queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
+                  queryClient.invalidateQueries({ queryKey: ["rider-documents-expiring"] });
+                  queryClient.invalidateQueries({ queryKey: ["expiry-alerts-docs"] });
+                  queryClient.invalidateQueries({ queryKey: ["expiry-alerts-full-riders"] });
+                  queryClient.invalidateQueries({ queryKey: ["company-riders"] });
+                }}
+              />
+            )}
+            <ViewModeToggle mode={viewMode} onChange={setViewMode} />
+          </div>
         </CardHeader>
         <CardContent>
           {ridersQuery.isLoading && (

@@ -579,31 +579,16 @@ export const updateOperatingCardGroup = createServerFn({ method: "POST" })
 
 // A rider's card form (stored as vehicle_registration — see the merge
 // migration) only ever got onto their documents because they were on a
-// card, so once they're off every operating card entirely (removed from
-// one, or their whole group deleted), it no longer represents anything and
-// leaves with the card. A rider still on another card — either fixed
-// (operating_card vs. operating_card_extra) or a custom "كرت تشغيل..."
-// family — keeps their form, since it may still belong to that other one.
+// card, so removing a rider from a card (or deleting their whole card group)
+// always takes their form with it — even when they're still on another card:
+// the company wants the form gone whenever a rider leaves a card, and it can
+// simply be re-uploaded for the card they remain on.
 async function cleanupOrphanedCardForm(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   supabase: any,
   companyId: string,
   riderId: string,
 ) {
-  const { data: remaining } = await supabase
-    .from("rider_documents")
-    .select("doc_type, label")
-    .eq("rider_id", riderId)
-    .eq("company_id", companyId)
-    .not("card_number", "is", null);
-  if (
-    (remaining ?? []).some((d: { doc_type: string; label: string | null }) =>
-      isOperatingCardDocType(d.doc_type, d.label),
-    )
-  ) {
-    return;
-  }
-
   const { data: formRow } = await supabase
     .from("rider_documents")
     .select("id, storage_path")
