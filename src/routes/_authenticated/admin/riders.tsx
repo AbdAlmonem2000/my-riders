@@ -487,6 +487,29 @@ function RiderFormDialog({
   const [photo, setPhoto] = useState("");
   const [area, setArea] = useState("");
   const [extraRows, setExtraRows] = useState<ExtraRow[]>([]);
+  // Every area already used on a rider — offered as a pick list under the
+  // area box (typing a new one still works).
+  const areasQuery = useQuery({
+    queryKey: ["rider-form-areas"],
+    enabled: open,
+    queryFn: () =>
+      fetchAllRows<{ id: string; area: string | null }>(({ from, to }) =>
+        supabase
+          .from("riders")
+          .select("id, area")
+          .not("area", "is", null)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+  });
+  const knownAreas = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of areasQuery.data ?? []) {
+      const a = r.area?.trim();
+      if (a) set.add(a);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [areasQuery.data]);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const photoFileRef = useRef<HTMLInputElement>(null);
 
@@ -630,7 +653,37 @@ function RiderFormDialog({
           </div>
           <div className="space-y-1.5">
             <Label>{t("admin.riderAreaLabel")}</Label>
-            <Input value={area} onChange={(e) => setArea(e.target.value)} />
+            <Input
+              value={area}
+              onChange={(e) => setArea(e.target.value)}
+              list="rider-form-known-areas"
+              autoComplete="off"
+              placeholder={knownAreas.length > 0 ? t("admin.riderAreaPickHint") : undefined}
+            />
+            <datalist id="rider-form-known-areas">
+              {knownAreas.map((a) => (
+                <option key={a} value={a} />
+              ))}
+            </datalist>
+            {knownAreas.length > 0 && (
+              <div className="flex flex-wrap gap-1 pt-1">
+                {knownAreas.slice(0, 30).map((a) => (
+                  <button
+                    key={a}
+                    type="button"
+                    onClick={() => setArea(a)}
+                    className={
+                      "rounded-full border px-2 py-0.5 text-[11px] transition-colors " +
+                      (area.trim() === a
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "hover:bg-accent")
+                    }
+                  >
+                    {a}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
@@ -802,11 +855,21 @@ function AdminRiders() {
   const [passwordRiderId, setPasswordRiderId] = useState<string | null>(null);
   const [deletingRiderId, setDeletingRiderId] = useState<string | null>(null);
 
+  // A rider added (or whose Iqama/ID changed) here links any of their
+  // invoice / deduction rows that were uploaded as "غير معروف" (done in the
+  // database) — so the accounts pages re-read instead of showing the cache.
+  const invalidatePayroll = () =>
+    queryClient.invalidateQueries({
+      predicate: (q) => String(q.queryKey[0] ?? "").startsWith("payroll-"),
+    });
+
   const handleCreateRider = async (values: RiderFormValues) => {
     setSavingRiderId("new");
     try {
       await createRiderFn({ data: values });
       toast.success(t("admin.toastRiderAdded"));
+      invalidatePayroll();
+      queryClient.invalidateQueries({ queryKey: ["rider-form-areas"] });
       queryClient.invalidateQueries({ queryKey: ["company-riders"] });
       queryClient.invalidateQueries({ queryKey: ["company-riders-count"] });
       return true;
@@ -823,6 +886,8 @@ function AdminRiders() {
     try {
       await updateRiderFn({ data: { riderId, ...values } });
       toast.success(t("admin.toastRiderUpdated"));
+      invalidatePayroll();
+      queryClient.invalidateQueries({ queryKey: ["rider-form-areas"] });
       queryClient.invalidateQueries({ queryKey: ["company-riders"] });
       return true;
     } catch (err) {
@@ -1027,6 +1092,7 @@ function AdminRiders() {
       queryClient.invalidateQueries({ queryKey: ["company-riders"] });
       queryClient.invalidateQueries({ queryKey: ["company-riders-count"] });
       queryClient.invalidateQueries({ queryKey: ["is-admin"] });
+      invalidatePayroll();
     } catch (err) {
       console.error("uploadRoster failed", err);
       toast.error(errText(err, t("admin.toastRosterFailed")));
@@ -1106,6 +1172,7 @@ function AdminRiders() {
       queryClient.invalidateQueries({ queryKey: ["company-riders"] });
       queryClient.invalidateQueries({ queryKey: ["company-riders-count"] });
       queryClient.invalidateQueries({ queryKey: ["is-admin"] });
+      invalidatePayroll();
     } catch (err) {
       toast.error(errText(err, t("admin.toastRosterDeleteFailed")));
     } finally {

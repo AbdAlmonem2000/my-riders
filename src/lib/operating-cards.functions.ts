@@ -1093,22 +1093,29 @@ async function absorbStockCards(
     .eq("company_id", companyId)
     .in("card_number", cardNumbers);
   if (error || !stockRows) return;
-  for (const s of stockRows as StockRow[]) {
-    const fill = async (column: string, value: Record<string, unknown>) => {
-      await supabaseAdmin
-        .from("rider_documents")
-        .update(value)
-        .eq("company_id", companyId)
-        .eq("card_number", s.card_number)
-        .is(column, null);
-    };
-    if (s.storage_path) {
-      await fill("storage_path", { storage_path: s.storage_path, file_name: s.file_name });
-    }
-    if (s.expiry_date) await fill("expiry_date", { expiry_date: s.expiry_date });
-    if (s.plate_number) await fill("plate_number", { plate_number: s.plate_number });
-    await stockTable(supabaseAdmin).delete().eq("id", s.id);
-  }
+  // Each card number is independent (and so is each column of one card), so
+  // every card is absorbed in parallel instead of 3-4 round-trips per card
+  // one after another.
+  await Promise.all(
+    (stockRows as StockRow[]).map(async (s) => {
+      const fill = async (column: string, value: Record<string, unknown>) => {
+        await supabaseAdmin
+          .from("rider_documents")
+          .update(value)
+          .eq("company_id", companyId)
+          .eq("card_number", s.card_number)
+          .is(column, null);
+      };
+      const fills: Promise<void>[] = [];
+      if (s.storage_path) {
+        fills.push(fill("storage_path", { storage_path: s.storage_path, file_name: s.file_name }));
+      }
+      if (s.expiry_date) fills.push(fill("expiry_date", { expiry_date: s.expiry_date }));
+      if (s.plate_number) fills.push(fill("plate_number", { plate_number: s.plate_number }));
+      await Promise.all(fills);
+      await stockTable(supabaseAdmin).delete().eq("id", s.id);
+    }),
+  );
 }
 
 export const listOperatingCardStock = createServerFn({ method: "GET" })

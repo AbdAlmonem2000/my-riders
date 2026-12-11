@@ -17,6 +17,7 @@ import { PublicHeader } from "@/components/public-header";
 import { NavigationProgress } from "@/components/navigation-progress";
 import { PwaInstallButton } from "@/components/pwa-install-button";
 import { clearAppBadge } from "@/lib/app-badge";
+import { supabase } from "@/integrations/supabase/client";
 
 import appCss from "../styles.css?url";
 
@@ -170,6 +171,40 @@ function RootComponent() {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
   }, []);
+
+  // Every cached query (["is-admin"] → companyId, riders, reports, ...) is
+  // keyed without the user, so it must never outlive the account that
+  // fetched it. Whenever the signed-in user changes — a session that expired
+  // without pressing "sign out", or another tab signing into a different
+  // company (supabase syncs the session across tabs) — drop the whole cache.
+  // A tab that was showing another account's pages is reloaded outright so
+  // no in-memory state of the old company survives.
+  useEffect(() => {
+    let currentUserId: string | null | undefined;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (currentUserId === undefined) currentUserId = data.session?.user.id ?? null;
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      const nextUserId = session?.user.id ?? null;
+      if (currentUserId === undefined) {
+        currentUserId = nextUserId;
+        return;
+      }
+      if (nextUserId === currentUserId) return;
+      const hadOtherUser = currentUserId !== null;
+      currentUserId = nextUserId;
+      void queryClient.cancelQueries();
+      queryClient.clear();
+      if (!hadOtherUser) return;
+      const onPrivatePage = /^\/(admin|super-admin)(\/|$)/.test(window.location.pathname);
+      if (nextUserId === null) {
+        if (onPrivatePage) window.location.replace("/auth");
+      } else if (onPrivatePage || window.location.pathname === "/auth") {
+        window.location.reload();
+      }
+    });
+    return () => sub.subscription.unsubscribe();
+  }, [queryClient]);
 
   useEffect(() => {
     clearAppBadge();

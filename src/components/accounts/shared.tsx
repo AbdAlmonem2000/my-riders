@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, ArrowUpDown, Loader2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Loader2, StickyNote } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
@@ -196,6 +197,151 @@ export function IdentitySubtext({
     <div className="mt-0.5 text-[10px] leading-tight whitespace-nowrap text-muted-foreground">
       {parts.join(" · ")}
     </div>
+  );
+}
+
+// One figure in a "ملخص سريع" grid.
+export function StatTile({
+  label,
+  value,
+  tone,
+  strong,
+}: {
+  label: string;
+  value: number;
+  tone?: "add" | "deduct" | "neutral";
+  strong?: boolean;
+}) {
+  const color = tone === "deduct" ? "text-destructive" : tone === "add" ? "text-emerald-600" : "";
+  return (
+    <div
+      className={`rounded-md border px-3 py-2 ${strong ? "border-primary/40 bg-primary/5" : ""}`}
+    >
+      <div className="truncate text-xs text-muted-foreground" title={label}>
+        {label}
+      </div>
+      <div className={`font-bold ${color}`} dir="ltr">
+        {(Math.round(value * 100) / 100).toLocaleString()}
+      </div>
+    </div>
+  );
+}
+
+// A titled group of tiles inside the summary card.
+export function StatGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <div className="text-xs font-medium text-muted-foreground">{title}</div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">{children}</div>
+    </div>
+  );
+}
+
+// A per-rider note that never takes a column: a small icon next to the
+// rider's name — filled amber when there is a note (hover shows it, click
+// opens it), and only for editors a faint icon to add one.
+export function RiderNoteButton({
+  note,
+  riderLabel,
+  canEdit,
+  onSave,
+  t,
+}: {
+  note: string | null | undefined;
+  riderLabel: string;
+  canEdit: boolean;
+  onSave: (note: string | null) => Promise<void>;
+  t: (key: TranslationKey) => string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const has = !!note && note.trim() !== "";
+  if (!has && !canEdit) return null;
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      await onSave(text.trim() === "" ? null : text.trim());
+      setOpen(false);
+    } catch {
+      // the caller already showed the error
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setText(note ?? "");
+          setOpen(true);
+        }}
+        title={has ? note! : t("invoices.noteAdd")}
+        className={
+          "ms-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded align-middle " +
+          (has
+            ? "text-amber-500 hover:text-amber-600"
+            : "text-muted-foreground/40 hover:text-muted-foreground")
+        }
+      >
+        <StickyNote className={`h-3.5 w-3.5 ${has ? "fill-amber-200 dark:fill-amber-900" : ""}`} />
+      </button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {t("invoices.noteTitle")} — {riderLabel}
+            </DialogTitle>
+          </DialogHeader>
+          {canEdit ? (
+            <Textarea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              rows={5}
+              autoFocus
+              placeholder={t("invoices.notePlaceholder")}
+            />
+          ) : (
+            <p className="whitespace-pre-wrap text-sm">{note}</p>
+          )}
+          {canEdit && (
+            <DialogFooter className="gap-2">
+              {has && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="text-destructive"
+                  disabled={saving}
+                  onClick={() => {
+                    setText("");
+                    void (async () => {
+                      setSaving(true);
+                      try {
+                        await onSave(null);
+                        setOpen(false);
+                      } catch {
+                        // already shown
+                      } finally {
+                        setSaving(false);
+                      }
+                    })();
+                  }}
+                >
+                  {t("invoices.noteDelete")}
+                </Button>
+              )}
+              <Button type="button" onClick={save} disabled={saving}>
+                {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : t("invoices.save")}
+              </Button>
+            </DialogFooter>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

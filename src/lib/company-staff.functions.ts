@@ -15,6 +15,13 @@ async function assertCompanyAdmin(
   return companyId as string;
 }
 
+// The company's Looker pull account (see looker-admin.functions.ts), or null.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function lookerBotId(supabase: any, companyId: string): Promise<string | null> {
+  const { data, error } = await supabase.rpc("looker_bot_user_id", { _company_id: companyId });
+  return error ? null : ((data as string | null) ?? null);
+}
+
 const AllowedAreasSchema = z
   .array(z.string().trim().min(1))
   .nullable()
@@ -74,40 +81,47 @@ export const listCompanyStaff = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const companyId = await assertCompanyAdmin(context.supabase, context.userId);
-    const { data, error } = await context.supabase.rpc("company_admin_list_staff", {
-      _company_id: companyId,
-    });
+    const [{ data, error }, botId] = await Promise.all([
+      context.supabase.rpc("company_admin_list_staff", { _company_id: companyId }),
+      lookerBotId(context.supabase, companyId),
+    ]);
     if (error) throw new Error(error.message);
-    return (data ?? []).map(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (r: any) => ({
-        id: r.user_id as string,
-        email: r.email as string | null,
-        displayName: r.display_name as string | null,
-        lastSignInAt: r.last_sign_in_at as string | null,
-        allowedAreas: (r.allowed_areas as string[] | null) ?? null,
-        allowedRiders: (r.allowed_riders as string[] | null) ?? null,
-        overviewAccess: !!r.overview_access,
-        ridersAccess: r.riders_access as "none" | "view" | "full",
-        ridersCreateAccess: !!r.riders_create_access,
-        ridersDeleteAccess: !!r.riders_delete_access,
-        ridersBlockAccess: !!r.riders_block_access,
-        reportsAccess: r.reports_access as "none" | "view" | "full",
-        invoicesAccess: r.invoices_access as "none" | "view" | "full",
-        deductionsAccess: (r.deductions_access ?? "none") as "none" | "view" | "full",
-        salariesAccess: (r.salaries_access ?? "none") as "none" | "view" | "full",
-        deductionsReportAccess: !!r.deductions_report_access,
-        documentsAccess: r.documents_access as "none" | "view_only" | "full",
-        lettersAccess: r.letters_access as "none" | "view" | "full",
-        notificationsAccess: !!r.notifications_access,
-        operatingCardsAccess: !!r.operating_cards_access,
-        operatingCardsUploadAccess: !!r.operating_cards_upload_access,
-        operatingCardsExportAccess: !!r.operating_cards_export_access,
-        operatingCardsDeleteAccess: !!r.operating_cards_delete_access,
-        expiryAlertsAccess: !!r.expiry_alerts_access,
-        dashboardFiltersEditAccess: !!r.dashboard_filters_edit_access,
-        createdAt: r.created_at as string,
-      }),
+    // The Looker pull account is managed from the super admin page only.
+    return (
+      (data ?? [])
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        .filter((r: any) => r.user_id !== botId)
+        .map(
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (r: any) => ({
+            id: r.user_id as string,
+            email: r.email as string | null,
+            displayName: r.display_name as string | null,
+            lastSignInAt: r.last_sign_in_at as string | null,
+            allowedAreas: (r.allowed_areas as string[] | null) ?? null,
+            allowedRiders: (r.allowed_riders as string[] | null) ?? null,
+            overviewAccess: !!r.overview_access,
+            ridersAccess: r.riders_access as "none" | "view" | "full",
+            ridersCreateAccess: !!r.riders_create_access,
+            ridersDeleteAccess: !!r.riders_delete_access,
+            ridersBlockAccess: !!r.riders_block_access,
+            reportsAccess: r.reports_access as "none" | "view" | "full",
+            invoicesAccess: r.invoices_access as "none" | "view" | "full",
+            deductionsAccess: (r.deductions_access ?? "none") as "none" | "view" | "full",
+            salariesAccess: (r.salaries_access ?? "none") as "none" | "view" | "full",
+            deductionsReportAccess: !!r.deductions_report_access,
+            documentsAccess: r.documents_access as "none" | "view_only" | "full",
+            lettersAccess: r.letters_access as "none" | "view" | "full",
+            notificationsAccess: !!r.notifications_access,
+            operatingCardsAccess: !!r.operating_cards_access,
+            operatingCardsUploadAccess: !!r.operating_cards_upload_access,
+            operatingCardsExportAccess: !!r.operating_cards_export_access,
+            operatingCardsDeleteAccess: !!r.operating_cards_delete_access,
+            expiryAlertsAccess: !!r.expiry_alerts_access,
+            dashboardFiltersEditAccess: !!r.dashboard_filters_edit_access,
+            createdAt: r.created_at as string,
+          }),
+        )
     );
   });
 
@@ -283,4 +297,53 @@ export const deleteCompanyStaff = createServerFn({ method: "POST" })
     });
     if (error) throw new Error(error.message);
     return { ok: true };
+  });
+
+// The company's activity log (see company_activity_log): who — the main
+// account or which staff member — added, edited or deleted what. Only the
+// company's main admin account can read it.
+export const listCompanyActivity = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        userId: z.string().uuid().nullable(),
+        limit: z.number().int().min(1).max(1000),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    const companyId = await assertCompanyAdmin(context.supabase, context.userId);
+    let q = context.supabase
+      .from("company_activity_log")
+      .select("id, user_id, entity, action, row_count, labels, fields, created_at, updated_at")
+      .eq("company_id", companyId)
+      .order("updated_at", { ascending: false })
+      .limit(data.limit);
+    if (data.userId) q = q.eq("user_id", data.userId);
+    const [{ data: rows, error }, botUserId] = await Promise.all([
+      q,
+      lookerBotId(context.supabase, companyId),
+    ]);
+    // Before the migration runs the table doesn't exist yet.
+    if (error) return { adminUserId: context.userId, botUserId, ready: false, items: [] };
+    return {
+      adminUserId: context.userId,
+      botUserId,
+      ready: true,
+      items: (rows ?? []).map(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (r: any) => ({
+          id: String(r.id),
+          userId: r.user_id as string,
+          entity: r.entity as string,
+          action: r.action as "insert" | "update" | "delete",
+          rowCount: Number(r.row_count) || 0,
+          labels: (r.labels as string[] | null) ?? [],
+          fields: (r.fields as string[] | null) ?? [],
+          createdAt: r.created_at as string,
+          updatedAt: r.updated_at as string,
+        }),
+      ),
+    };
   });

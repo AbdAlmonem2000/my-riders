@@ -75,6 +75,7 @@ import { errText } from "@/lib/error-text";
 import { formatDateTime } from "@/lib/date-format";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
 import { fetchAllRows } from "@/lib/supabase-paginate";
+import { ActivityLogCard } from "@/components/activity-log-card";
 
 export const Route = createFileRoute("/_authenticated/admin/users")({
   component: AdminUsers,
@@ -786,7 +787,7 @@ function ManageStaffDialog({
 
 function AdminUsers() {
   const queryClient = useQueryClient();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const listFn = useServerFn(listCompanyStaff);
   const createFn = useServerFn(createCompanyStaff);
   const updatePermissionsFn = useServerFn(updateCompanyStaffPermissions);
@@ -1150,6 +1151,7 @@ function AdminUsers() {
           )}
         </CardContent>
       </Card>
+      <ActivityLogCard staff={staffQuery.data ?? []} t={t} lang={lang} />
       {managingStaffId &&
         (() => {
           const staff = staffQuery.data?.find((x) => x.id === managingStaffId);

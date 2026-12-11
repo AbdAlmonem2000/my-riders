@@ -86,6 +86,7 @@ import {
   type InvoiceColumnInfo,
 } from "@/lib/payroll-invoices.functions";
 import { monthLabel } from "@/lib/month-label";
+import { numericCell } from "@/lib/reports.functions";
 import { errText } from "@/lib/error-text";
 import type { Lang, TranslationKey } from "@/lib/i18n";
 import {
@@ -94,6 +95,8 @@ import {
   ColumnRolePicker,
   roleSign,
   IdentitySubtext,
+  StatGroup,
+  StatTile,
   STICKY_HEAD,
   STICKY_CORNER_CHECK,
   STICKY_CORNER_NAME,
@@ -655,6 +658,32 @@ export function InvoiceDetail({
   }, [detailQuery.data?.rows, detailQuery.data?.columns, search, sort, columnRoles]);
   const onSort = (key: string) => setSort((s) => nextSort(s, key));
 
+  // The invoice's own summary: every numeric column summed over all its
+  // riders, the additions and deductions inside it, and the invoice total.
+  const invoiceTotals = useMemo(() => {
+    const data = detailQuery.data;
+    const byColumn: { columnName: string; role: ColumnRole; total: number }[] = [];
+    if (!data) return { byColumn, additions: 0, deductions: 0, net: 0 };
+    const full = data.rows.map((r) => applyFormulas(r.data, data.columns));
+    let additions = 0;
+    let deductions = 0;
+    for (const c of data.columns) {
+      let total = 0;
+      let any = false;
+      for (const d of full) {
+        const n = numericCell(d[c.columnName]);
+        if (n === null) continue;
+        total += n;
+        any = true;
+      }
+      if (!any) continue;
+      byColumn.push({ columnName: c.columnName, role: c.role, total });
+      if (c.role === "addition") additions += total;
+      else if (c.role === "deduction") deductions += total;
+    }
+    return { byColumn, additions, deductions, net: additions - deductions };
+  }, [detailQuery.data]);
+
   const handleExport = () => {
     const data = detailQuery.data;
     if (!data) return;
@@ -692,6 +721,53 @@ export function InvoiceDetail({
                   <CardDescription>{monthLabel(invoice.month, invoice.year, lang)}</CardDescription>
                 </CardHeader>
               </Card>
+
+              {invoiceTotals.byColumn.length > 0 && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base">{t("invoices.invoiceStatsTitle")}</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <StatGroup title={t("invoices.statsColumnsGroup")}>
+                      {invoiceTotals.byColumn.map((c) => (
+                        <StatTile
+                          key={c.columnName}
+                          label={
+                            c.role === "ignore"
+                              ? c.columnName
+                              : `${c.columnName} (${roleSign(c.role)})`
+                          }
+                          value={c.total}
+                          tone={
+                            c.role === "deduction"
+                              ? "deduct"
+                              : c.role === "addition"
+                                ? "add"
+                                : "neutral"
+                          }
+                        />
+                      ))}
+                    </StatGroup>
+                    <StatGroup title={t("invoices.statsTotalsGroup")}>
+                      <StatTile
+                        label={t("invoices.statsInvoiceAdditions")}
+                        value={invoiceTotals.additions}
+                        tone="add"
+                      />
+                      <StatTile
+                        label={t("invoices.statsInvoiceDeductions")}
+                        value={invoiceTotals.deductions}
+                        tone="deduct"
+                      />
+                      <StatTile
+                        label={t("invoices.statsInvoiceNet")}
+                        value={invoiceTotals.net}
+                        strong
+                      />
+                    </StatGroup>
+                  </CardContent>
+                </Card>
+              )}
 
               <Card>
                 <CardHeader>

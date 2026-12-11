@@ -3,6 +3,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Building2,
+  CloudDownload,
   LayoutDashboard,
   Loader2,
   Megaphone,
@@ -46,6 +47,12 @@ const NAV_TABS = [
     to: "/super-admin/payments" as const,
     key: "superAdmin.navPayments" as const,
     icon: Wallet,
+    exact: false,
+  },
+  {
+    to: "/super-admin/looker" as const,
+    key: "superAdmin.navLooker" as const,
+    icon: CloudDownload,
     exact: false,
   },
   {

@@ -4,7 +4,8 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { assertCanManageCompany } from "@/lib/accounts.functions";
 import { hasAllowedDocExtension, isValidExpiryDate } from "@/lib/document-status";
 
-const ExpiryDateSchema = z.string().refine(isValidExpiryDate, "تاريخ الانتهاء غير صحيح");
+// null = the document never expires (no countdown, never flagged).
+const ExpiryDateSchema = z.string().refine(isValidExpiryDate, "تاريخ الانتهاء غير صحيح").nullable();
 
 const UploadInput = z.object({
   companyId: z.string().uuid(),

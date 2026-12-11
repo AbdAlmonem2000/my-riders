@@ -254,7 +254,7 @@ export type Database = {
       company_documents: {
         Row: {
           company_id: string;
-          expiry_date: string;
+          expiry_date: string | null;
           file_name: string;
           id: string;
           label: string;
@@ -263,7 +263,7 @@ export type Database = {
         };
         Insert: {
           company_id: string;
-          expiry_date: string;
+          expiry_date?: string | null;
           file_name: string;
           id?: string;
           label: string;
@@ -272,7 +272,7 @@ export type Database = {
         };
         Update: {
           company_id?: string;
-          expiry_date?: string;
+          expiry_date?: string | null;
           file_name?: string;
           id?: string;
           label?: string;
@@ -724,6 +724,75 @@ export type Database = {
           },
         ];
       };
+      payroll_salary_notes: {
+        Row: {
+          company_id: string;
+          month: number;
+          note: string;
+          row_key: string;
+          updated_at: string;
+          updated_by: string | null;
+          year: number;
+        };
+        Insert: {
+          company_id: string;
+          month: number;
+          note: string;
+          row_key: string;
+          updated_at?: string;
+          updated_by?: string | null;
+          year: number;
+        };
+        Update: {
+          company_id?: string;
+          month?: number;
+          note?: string;
+          row_key?: string;
+          updated_at?: string;
+          updated_by?: string | null;
+          year?: number;
+        };
+        Relationships: [];
+      };
+      company_activity_log: {
+        Row: {
+          action: string;
+          company_id: string;
+          created_at: string;
+          entity: string;
+          fields: string[];
+          id: number;
+          labels: string[];
+          row_count: number;
+          updated_at: string;
+          user_id: string;
+        };
+        Insert: {
+          action: string;
+          company_id: string;
+          created_at?: string;
+          entity: string;
+          fields?: string[];
+          id?: never;
+          labels?: string[];
+          row_count?: number;
+          updated_at?: string;
+          user_id: string;
+        };
+        Update: {
+          action?: string;
+          company_id?: string;
+          created_at?: string;
+          entity?: string;
+          fields?: string[];
+          id?: never;
+          labels?: string[];
+          row_count?: number;
+          updated_at?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
       payroll_summary_values: {
         Row: {
           column_id: string;
@@ -1154,6 +1223,7 @@ export type Database = {
           id: string;
           list_id: string;
           matched_key: string;
+          note: string | null;
           rider_id: string | null;
           updated_at: string;
         };
@@ -1163,6 +1233,7 @@ export type Database = {
           id?: string;
           list_id: string;
           matched_key: string;
+          note?: string | null;
           rider_id?: string | null;
           updated_at?: string;
         };
@@ -1172,6 +1243,7 @@ export type Database = {
           id?: string;
           list_id?: string;
           matched_key?: string;
+          note?: string | null;
           rider_id?: string | null;
           updated_at?: string;
         };

@@ -537,7 +537,7 @@ function AdminLayout() {
   const expiringCompanyDocsCount = useMemo(
     () =>
       (expiringCompanyDocsQuery.data ?? []).filter(
-        (d) => computeDocStatus(d.expiry_date).status !== "ok",
+        (d) => d.expiry_date != null && computeDocStatus(d.expiry_date).status !== "ok",
       ).length,
     [expiringCompanyDocsQuery.data],
   );

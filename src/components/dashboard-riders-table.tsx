@@ -376,7 +376,7 @@ export function DashboardRidersTable({
         <Table wrapperClassName="overflow-visible">
           <TableHeader className="sticky top-0 z-20 bg-muted [&_th]:h-9 [&_th]:text-xs">
             <TableRow className="hover:bg-transparent">
-              <TableHead className="sticky start-0 z-30 whitespace-nowrap border-e bg-muted">
+              <TableHead className="whitespace-nowrap border-e bg-muted md:sticky md:start-0 md:z-30">
                 {t("admin.riderNameLabel")}
               </TableHead>
               {showMetricOnly ? (
@@ -410,20 +410,21 @@ export function DashboardRidersTable({
                   }
                   onClick={() => onSelect(isActive ? "" : key)}
                 >
-                  {/* Pinned while scrolling sideways: the name with its Iqama
-                      and ID underneath, instead of two separate columns that
-                      scrolled away. Solid background (the selected tint is
+                  {/* Pinned while scrolling sideways (tablet and up only — on a
+                      phone a pinned name eats the whole width and leaves no
+                      room to scroll the values): the name with its Iqama and
+                      ID underneath. Solid background (the selected tint is
                       layered on top) so scrolled cells never show through. */}
                   <TableCell
                     className={
-                      "sticky start-0 z-10 whitespace-nowrap border-e bg-background py-1.5" +
+                      "min-w-[9rem] max-w-[11rem] border-e bg-background py-1.5 md:sticky md:start-0 md:z-10 md:max-w-none md:whitespace-nowrap" +
                       (isActive
                         ? " bg-gradient-to-r from-primary/10 to-primary/10"
                         : " group-hover:bg-muted")
                     }
                   >
                     <div className="font-medium">{r.riderName || "—"}</div>
-                    <div className="mt-0.5 flex gap-3 font-mono text-[11px] text-muted-foreground">
+                    <div className="mt-0.5 flex flex-col font-mono text-[11px] text-muted-foreground md:flex-row md:gap-3">
                       <span>
                         {t("admin.iqamaShort")}: <span dir="ltr">{r.iqamaNumber || "—"}</span>
                       </span>

@@ -20,6 +20,7 @@ import { Route as AuthenticatedAdminRouteRouteImport } from './routes/_authentic
 import { Route as AuthenticatedSuperAdminIndexRouteImport } from './routes/_authenticated/super-admin/index'
 import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authenticated/admin/index'
 import { Route as AuthenticatedSuperAdminPaymentsRouteImport } from './routes/_authenticated/super-admin/payments'
+import { Route as AuthenticatedSuperAdminLookerRouteImport } from './routes/_authenticated/super-admin/looker'
 import { Route as AuthenticatedSuperAdminCompaniesRouteImport } from './routes/_authenticated/super-admin/companies'
 import { Route as AuthenticatedSuperAdminAnnouncementsRouteImport } from './routes/_authenticated/super-admin/announcements'
 import { Route as AuthenticatedSuperAdminAccountsRouteImport } from './routes/_authenticated/super-admin/accounts'
@@ -95,6 +96,12 @@ const AuthenticatedSuperAdminPaymentsRoute =
   AuthenticatedSuperAdminPaymentsRouteImport.update({
     id: '/payments',
     path: '/payments',
+    getParentRoute: () => AuthenticatedSuperAdminRouteRoute,
+  } as any)
+const AuthenticatedSuperAdminLookerRoute =
+  AuthenticatedSuperAdminLookerRouteImport.update({
+    id: '/looker',
+    path: '/looker',
     getParentRoute: () => AuthenticatedSuperAdminRouteRoute,
   } as any)
 const AuthenticatedSuperAdminCompaniesRoute =
@@ -238,6 +245,7 @@ export interface FileRoutesByFullPath {
   '/super-admin/accounts': typeof AuthenticatedSuperAdminAccountsRoute
   '/super-admin/announcements': typeof AuthenticatedSuperAdminAnnouncementsRoute
   '/super-admin/companies': typeof AuthenticatedSuperAdminCompaniesRoute
+  '/super-admin/looker': typeof AuthenticatedSuperAdminLookerRoute
   '/super-admin/payments': typeof AuthenticatedSuperAdminPaymentsRoute
   '/admin/': typeof AuthenticatedAdminIndexRoute
   '/super-admin/': typeof AuthenticatedSuperAdminIndexRoute
@@ -267,6 +275,7 @@ export interface FileRoutesByTo {
   '/super-admin/accounts': typeof AuthenticatedSuperAdminAccountsRoute
   '/super-admin/announcements': typeof AuthenticatedSuperAdminAnnouncementsRoute
   '/super-admin/companies': typeof AuthenticatedSuperAdminCompaniesRoute
+  '/super-admin/looker': typeof AuthenticatedSuperAdminLookerRoute
   '/super-admin/payments': typeof AuthenticatedSuperAdminPaymentsRoute
   '/admin': typeof AuthenticatedAdminIndexRoute
   '/super-admin': typeof AuthenticatedSuperAdminIndexRoute
@@ -300,6 +309,7 @@ export interface FileRoutesById {
   '/_authenticated/super-admin/accounts': typeof AuthenticatedSuperAdminAccountsRoute
   '/_authenticated/super-admin/announcements': typeof AuthenticatedSuperAdminAnnouncementsRoute
   '/_authenticated/super-admin/companies': typeof AuthenticatedSuperAdminCompaniesRoute
+  '/_authenticated/super-admin/looker': typeof AuthenticatedSuperAdminLookerRoute
   '/_authenticated/super-admin/payments': typeof AuthenticatedSuperAdminPaymentsRoute
   '/_authenticated/admin/': typeof AuthenticatedAdminIndexRoute
   '/_authenticated/super-admin/': typeof AuthenticatedSuperAdminIndexRoute
@@ -333,6 +343,7 @@ export interface FileRouteTypes {
     | '/super-admin/accounts'
     | '/super-admin/announcements'
     | '/super-admin/companies'
+    | '/super-admin/looker'
     | '/super-admin/payments'
     | '/admin/'
     | '/super-admin/'
@@ -362,6 +373,7 @@ export interface FileRouteTypes {
     | '/super-admin/accounts'
     | '/super-admin/announcements'
     | '/super-admin/companies'
+    | '/super-admin/looker'
     | '/super-admin/payments'
     | '/admin'
     | '/super-admin'
@@ -394,6 +406,7 @@ export interface FileRouteTypes {
     | '/_authenticated/super-admin/accounts'
     | '/_authenticated/super-admin/announcements'
     | '/_authenticated/super-admin/companies'
+    | '/_authenticated/super-admin/looker'
     | '/_authenticated/super-admin/payments'
     | '/_authenticated/admin/'
     | '/_authenticated/super-admin/'
@@ -485,6 +498,13 @@ declare module '@tanstack/react-router' {
       path: '/payments'
       fullPath: '/super-admin/payments'
       preLoaderRoute: typeof AuthenticatedSuperAdminPaymentsRouteImport
+      parentRoute: typeof AuthenticatedSuperAdminRouteRoute
+    }
+    '/_authenticated/super-admin/looker': {
+      id: '/_authenticated/super-admin/looker'
+      path: '/looker'
+      fullPath: '/super-admin/looker'
+      preLoaderRoute: typeof AuthenticatedSuperAdminLookerRouteImport
       parentRoute: typeof AuthenticatedSuperAdminRouteRoute
     }
     '/_authenticated/super-admin/companies': {
@@ -678,6 +698,7 @@ interface AuthenticatedSuperAdminRouteRouteChildren {
   AuthenticatedSuperAdminAccountsRoute: typeof AuthenticatedSuperAdminAccountsRoute
   AuthenticatedSuperAdminAnnouncementsRoute: typeof AuthenticatedSuperAdminAnnouncementsRoute
   AuthenticatedSuperAdminCompaniesRoute: typeof AuthenticatedSuperAdminCompaniesRoute
+  AuthenticatedSuperAdminLookerRoute: typeof AuthenticatedSuperAdminLookerRoute
   AuthenticatedSuperAdminPaymentsRoute: typeof AuthenticatedSuperAdminPaymentsRoute
   AuthenticatedSuperAdminIndexRoute: typeof AuthenticatedSuperAdminIndexRoute
 }
@@ -689,6 +710,7 @@ const AuthenticatedSuperAdminRouteRouteChildren: AuthenticatedSuperAdminRouteRou
       AuthenticatedSuperAdminAnnouncementsRoute,
     AuthenticatedSuperAdminCompaniesRoute:
       AuthenticatedSuperAdminCompaniesRoute,
+    AuthenticatedSuperAdminLookerRoute: AuthenticatedSuperAdminLookerRoute,
     AuthenticatedSuperAdminPaymentsRoute: AuthenticatedSuperAdminPaymentsRoute,
     AuthenticatedSuperAdminIndexRoute: AuthenticatedSuperAdminIndexRoute,
   }

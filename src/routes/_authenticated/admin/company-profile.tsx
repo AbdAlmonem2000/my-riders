@@ -46,6 +46,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { StatusBadge } from "@/components/doc-status-badge";
+import { Badge } from "@/components/ui/badge";
 import { DateInputDMY } from "@/components/date-input-dmy";
 import { checkIsAdmin } from "@/lib/reports.functions";
 import {
@@ -80,7 +81,7 @@ interface CompanyDocRow {
   label: string;
   storage_path: string;
   file_name: string;
-  expiry_date: string;
+  expiry_date: string | null;
   uploaded_at: string;
 }
 
@@ -652,6 +653,45 @@ function AssetUploadField({
   );
 }
 
+// Some official documents (a founding contract, say) never expire — the
+// admin unticks "has an expiry date" and the document is stored with no
+// date: no countdown badge, never counted as expiring.
+function ExpiryField({
+  hasExpiry,
+  setHasExpiry,
+  expiryDate,
+  setExpiryDate,
+  t,
+}: {
+  hasExpiry: boolean;
+  setHasExpiry: (v: boolean) => void;
+  expiryDate: string;
+  setExpiryDate: (v: string) => void;
+  t: (key: TranslationKey) => string;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">
+        <Checkbox checked={hasExpiry} onCheckedChange={(v) => setHasExpiry(v === true)} />
+        {t("companyProfile.docHasExpiry")}
+      </label>
+      {hasExpiry && (
+        <div className="space-y-1">
+          <Label className="text-xs">{t("documents.expiryDateLabel")}</Label>
+          <DateInputDMY value={expiryDate} onChange={setExpiryDate} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// null = valid "no expiry"; undefined = invalid date (caller shows a toast).
+function resolveExpiry(hasExpiry: boolean, expiryDate: string): string | null | undefined {
+  if (!hasExpiry) return null;
+  if (!expiryDate || !isValidExpiryDate(expiryDate)) return undefined;
+  return expiryDate;
+}
+
 function CompanyDocumentRow({
   doc,
   saving,
@@ -668,16 +708,17 @@ function CompanyDocumentRow({
     documentId: string,
     label: string,
     file: File,
-    expiryDate: string,
+    expiryDate: string | null,
   ) => Promise<boolean>;
-  onUpdateExpiry: (documentId: string, expiryDate: string) => Promise<boolean>;
+  onUpdateExpiry: (documentId: string, expiryDate: string | null) => Promise<boolean>;
   onDelete: (documentId: string) => void;
   onDownload: (documentId: string) => void;
 }) {
   const [mode, setMode] = useState<"view" | "replace" | "editDate">("view");
   const [label, setLabel] = useState(doc.label);
   const [file, setFile] = useState<File | null>(null);
-  const [expiryDate, setExpiryDate] = useState(doc.expiry_date);
+  const [expiryDate, setExpiryDate] = useState(doc.expiry_date ?? "");
+  const [hasExpiry, setHasExpiry] = useState(doc.expiry_date != null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -685,13 +726,15 @@ function CompanyDocumentRow({
 
   const startReplace = () => {
     setLabel(doc.label);
-    setExpiryDate(doc.expiry_date);
+    setExpiryDate(doc.expiry_date ?? "");
+    setHasExpiry(doc.expiry_date != null);
     setFile(null);
     setMode("replace");
   };
 
   const startEditDate = () => {
-    setExpiryDate(doc.expiry_date);
+    setExpiryDate(doc.expiry_date ?? "");
+    setHasExpiry(doc.expiry_date != null);
     setMode("editDate");
   };
 
@@ -701,10 +744,9 @@ function CompanyDocumentRow({
     if (!file) return toast.error(t("documents.toastFileRequired"));
     if (!hasAllowedDocExtension(file.name))
       return toast.error(t("documents.toastInvalidExtension"));
-    if (!expiryDate || !isValidExpiryDate(expiryDate)) {
-      return toast.error(t("documents.toastInvalidDate"));
-    }
-    const ok = await onReplace(doc.id, label.trim(), file, expiryDate);
+    const expiry = resolveExpiry(hasExpiry, expiryDate);
+    if (expiry === undefined) return toast.error(t("documents.toastInvalidDate"));
+    const ok = await onReplace(doc.id, label.trim(), file, expiry);
     if (ok) {
       setMode("view");
       setFile(null);
@@ -714,10 +756,9 @@ function CompanyDocumentRow({
 
   const submitEditDate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!expiryDate || !isValidExpiryDate(expiryDate)) {
-      return toast.error(t("documents.toastInvalidDate"));
-    }
-    const ok = await onUpdateExpiry(doc.id, expiryDate);
+    const expiry = resolveExpiry(hasExpiry, expiryDate);
+    if (expiry === undefined) return toast.error(t("documents.toastInvalidDate"));
+    const ok = await onUpdateExpiry(doc.id, expiry);
     if (ok) setMode("view");
   };
 
@@ -728,13 +769,20 @@ function CompanyDocumentRow({
           <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
           <span className="text-sm font-medium">{doc.label}</span>
         </div>
-        <StatusBadge status={status} daysLeft={daysLeft} t={t} />
+        {doc.expiry_date ? (
+          <StatusBadge status={status} daysLeft={daysLeft} t={t} />
+        ) : (
+          <Badge variant="outline" className="shrink-0 text-muted-foreground">
+            {t("companyProfile.docNoExpiry")}
+          </Badge>
+        )}
       </div>
 
       <div className="mt-2 space-y-0.5 text-xs text-muted-foreground">
         <div className="truncate">{doc.file_name}</div>
         <div>
-          {t("documents.expiryDateLabel")}: {formatDate(doc.expiry_date)}
+          {t("documents.expiryDateLabel")}:{" "}
+          {doc.expiry_date ? formatDate(doc.expiry_date) : t("companyProfile.docNoExpiry")}
         </div>
         <div>
           {t("documents.uploadedAtLabel")}: {formatDate(doc.uploaded_at)}
@@ -807,10 +855,13 @@ function CompanyDocumentRow({
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
             />
           </div>
-          <div className="space-y-1">
-            <Label className="text-xs">{t("documents.expiryDateLabel")}</Label>
-            <DateInputDMY value={expiryDate} onChange={setExpiryDate} />
-          </div>
+          <ExpiryField
+            hasExpiry={hasExpiry}
+            setHasExpiry={setHasExpiry}
+            expiryDate={expiryDate}
+            setExpiryDate={setExpiryDate}
+            t={t}
+          />
           <div className="flex items-center gap-2 pt-1">
             <Button type="submit" size="sm" disabled={saving}>
               {saving ? (
@@ -828,10 +879,13 @@ function CompanyDocumentRow({
 
       {mode === "editDate" && (
         <form onSubmit={submitEditDate} className="mt-3 space-y-2 rounded-md bg-muted/40 p-2.5">
-          <div className="space-y-1">
-            <Label className="text-xs">{t("documents.expiryDateLabel")}</Label>
-            <DateInputDMY value={expiryDate} onChange={setExpiryDate} />
-          </div>
+          <ExpiryField
+            hasExpiry={hasExpiry}
+            setHasExpiry={setHasExpiry}
+            expiryDate={expiryDate}
+            setExpiryDate={setExpiryDate}
+            t={t}
+          />
           <div className="flex items-center gap-2 pt-1">
             <Button type="submit" size="sm" disabled={saving}>
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t("admin.save")}
@@ -853,12 +907,13 @@ function AddCompanyDocument({
 }: {
   saving: boolean;
   t: (key: TranslationKey) => string;
-  onAdd: (label: string, file: File, expiryDate: string) => Promise<boolean>;
+  onAdd: (label: string, file: File, expiryDate: string | null) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [label, setLabel] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [expiryDate, setExpiryDate] = useState("");
+  const [hasExpiry, setHasExpiry] = useState(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const submit = async (e: React.FormEvent) => {
@@ -867,15 +922,15 @@ function AddCompanyDocument({
     if (!file) return toast.error(t("documents.toastFileRequired"));
     if (!hasAllowedDocExtension(file.name))
       return toast.error(t("documents.toastInvalidExtension"));
-    if (!expiryDate || !isValidExpiryDate(expiryDate)) {
-      return toast.error(t("documents.toastInvalidDate"));
-    }
-    const ok = await onAdd(label.trim(), file, expiryDate);
+    const expiry = resolveExpiry(hasExpiry, expiryDate);
+    if (expiry === undefined) return toast.error(t("documents.toastInvalidDate"));
+    const ok = await onAdd(label.trim(), file, expiry);
     if (ok) {
       setOpen(false);
       setLabel("");
       setFile(null);
       setExpiryDate("");
+      setHasExpiry(true);
       if (fileRef.current) fileRef.current.value = "";
     }
   };
@@ -914,10 +969,13 @@ function AddCompanyDocument({
           onChange={(e) => setFile(e.target.files?.[0] ?? null)}
         />
       </div>
-      <div className="space-y-1">
-        <Label className="text-xs">{t("documents.expiryDateLabel")}</Label>
-        <DateInputDMY value={expiryDate} onChange={setExpiryDate} />
-      </div>
+      <ExpiryField
+        hasExpiry={hasExpiry}
+        setHasExpiry={setHasExpiry}
+        expiryDate={expiryDate}
+        setExpiryDate={setExpiryDate}
+        t={t}
+      />
       <div className="flex items-center gap-2 pt-1">
         <Button type="submit" size="sm" disabled={saving}>
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t("documents.uploadButton")}
@@ -1027,7 +1085,7 @@ function AdminCompanyProfile() {
     }
   };
 
-  const handleAddDocument = async (label: string, file: File, expiryDate: string) => {
+  const handleAddDocument = async (label: string, file: File, expiryDate: string | null) => {
     if (!companyId) return false;
     setSavingDocId("new");
     try {
@@ -1064,7 +1122,7 @@ function AdminCompanyProfile() {
     documentId: string,
     label: string,
     file: File,
-    expiryDate: string,
+    expiryDate: string | null,
   ) => {
     if (!companyId) return false;
     setSavingDocId(documentId);
@@ -1091,7 +1149,7 @@ function AdminCompanyProfile() {
     }
   };
 
-  const handleUpdateExpiry = async (documentId: string, expiryDate: string) => {
+  const handleUpdateExpiry = async (documentId: string, expiryDate: string | null) => {
     if (!companyId) return false;
     setSavingDocId(documentId);
     try {

@@ -1852,3 +1852,69 @@ export const updateInvoiceColumn = createServerFn({ method: "POST" })
     }
     return { ok: true };
   });
+
+// ------------------------------------------------------------
+// Salary notes — one optional note per rider per month, keyed like the
+// salary table's rows (rider uuid, or 'u:<raw key>' while unmatched).
+// ------------------------------------------------------------
+export async function getSalaryNotes(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  companyId: string,
+  month: number,
+  year: number,
+): Promise<Record<string, string>> {
+  const { data, error } = await supabase
+    .from("payroll_salary_notes")
+    .select("row_key, note")
+    .eq("company_id", companyId)
+    .eq("month", month)
+    .eq("year", year);
+  // Before the notes migration runs the table doesn't exist — just no notes.
+  if (error) return {};
+  const out: Record<string, string> = {};
+  for (const r of (data ?? []) as { row_key: string; note: string }[]) out[r.row_key] = r.note;
+  return out;
+}
+
+export const setSalaryNote = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        month: z.number().int().min(1).max(12),
+        year: z.number().int().min(2000).max(2100),
+        rowKey: z.string().min(1).max(300),
+        note: z.string().trim().max(2000).nullable(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const companyId = await resolveAccountsCompany(supabase, userId, "salaries", true);
+    if (!data.note) {
+      const { error } = await supabase
+        .from("payroll_salary_notes")
+        .delete()
+        .eq("company_id", companyId)
+        .eq("month", data.month)
+        .eq("year", data.year)
+        .eq("row_key", data.rowKey);
+      if (error) throw new Error(error.message);
+      return { ok: true };
+    }
+    const { error } = await supabase.from("payroll_salary_notes").upsert(
+      {
+        company_id: companyId,
+        month: data.month,
+        year: data.year,
+        row_key: data.rowKey,
+        note: data.note,
+        updated_by: userId,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "company_id,year,month,row_key" },
+    );
+    if (error) throw new Error(error.message);
+    return { ok: true };
+  });

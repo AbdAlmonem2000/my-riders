@@ -1029,6 +1029,16 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
     let usersAccess = true;
     let companyProfileAccess = true;
 
+    const fetchCompanyRow = (id: string) =>
+      supabase
+        .from("companies")
+        .select(
+          "name, logo_url, is_suspended, roster_file_name, roster_uploaded_at, plan_overview_access, plan_overview_daily_access, plan_riders_access, plan_reports_access, plan_reports_daily_access, plan_invoices_access, plan_deductions_access, plan_salaries_access, plan_deductions_report_access, plan_documents_access, plan_letters_access, plan_notifications_access, plan_users_access, plan_company_profile_access, plan_operating_cards_access, plan_expiry_alerts_access, expiry_notify_days, dashboard_filters",
+        )
+        .eq("id", id)
+        .maybeSingle();
+    let companyRowPromise: ReturnType<typeof fetchCompanyRow> | null = null;
+
     if (!isSuperAdmin && !companyId) {
       const { data: memberCompanyId } = await supabase.rpc("get_member_company", {
         _user_id: userId,
@@ -1036,6 +1046,9 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
       if (memberCompanyId) {
         companyId = memberCompanyId as string;
         isStaff = true;
+        // The company row doesn't depend on the staff permissions below —
+        // start it now so both load together instead of one after the other.
+        companyRowPromise = fetchCompanyRow(companyId);
         const [
           { data: overview },
           { data: riders },
@@ -1113,13 +1126,7 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
     let companyExpiryNotifyDays = 30;
     let dashboardFilters: DashboardFilters = { daily: {}, monthly: {} };
     if (companyId) {
-      const { data } = await supabase
-        .from("companies")
-        .select(
-          "name, logo_url, is_suspended, roster_file_name, roster_uploaded_at, plan_overview_access, plan_overview_daily_access, plan_riders_access, plan_reports_access, plan_reports_daily_access, plan_invoices_access, plan_deductions_access, plan_salaries_access, plan_deductions_report_access, plan_documents_access, plan_letters_access, plan_notifications_access, plan_users_access, plan_company_profile_access, plan_operating_cards_access, plan_expiry_alerts_access, expiry_notify_days, dashboard_filters",
-        )
-        .eq("id", companyId)
-        .maybeSingle();
+      const { data } = await (companyRowPromise ?? fetchCompanyRow(companyId));
       companyName = (data?.name as string | undefined) ?? null;
       companyLogoUrl = (data?.logo_url as string | undefined) ?? null;
       isSuspended = (data?.is_suspended as boolean | undefined) ?? false;

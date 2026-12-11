@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -63,6 +64,7 @@ import {
   updateDeductionBalance,
   deleteDeductionRows,
   addDeductionForRider,
+  setDeductionRowNote,
   ensureFixedDeductionLists,
   type DeductionRowDetail,
 } from "@/lib/payroll-deductions.functions";
@@ -78,6 +80,7 @@ import {
   buildExportRow,
   IdentitySubtext,
   NumberEditCell,
+  RiderNoteButton,
   SortButton,
   nextSort,
   sortRows,
@@ -126,7 +129,7 @@ function AddForRiderDialog({
   companyId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSubmit: (riderId: string, amount: number) => Promise<void>;
+  onSubmit: (riderId: string, amount: number, note: string | null) => Promise<void>;
   t: (key: TranslationKey) => string;
 }) {
   const ridersQuery = useQuery({
@@ -152,6 +155,7 @@ function AddForRiderDialog({
   const [search, setSearch] = useState("");
   const [riderId, setRiderId] = useState<string | null>(null);
   const [amount, setAmount] = useState("");
+  const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
 
   const matches = useMemo(() => {
@@ -176,10 +180,11 @@ function AddForRiderDialog({
     if (!amount.trim() || !Number.isFinite(n)) return toast.error(t("invoices.toastInvalidNumber"));
     setSaving(true);
     try {
-      await onSubmit(riderId, n);
+      await onSubmit(riderId, n, note.trim() || null);
       setSearch("");
       setRiderId(null);
       setAmount("");
+      setNote("");
       onOpenChange(false);
     } catch {
       // Already toasted by the caller.
@@ -266,6 +271,15 @@ function AddForRiderDialog({
             />
             <p className="text-[11px] text-muted-foreground">{t("invoices.addForRiderHint")}</p>
           </div>
+          <div className="space-y-1.5">
+            <Label>{t("invoices.noteOptionalLabel")}</Label>
+            <Textarea
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              rows={2}
+              placeholder={t("invoices.notePlaceholder")}
+            />
+          </div>
           <DialogFooter>
             <Button type="submit" disabled={saving}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : t("invoices.save")}
@@ -300,6 +314,7 @@ function DeductionListView({
   const updateBalanceFn = useServerFn(updateDeductionBalance);
   const deleteRowsFn = useServerFn(deleteDeductionRows);
   const addForRiderFn = useServerFn(addDeductionForRider);
+  const setNoteFn = useServerFn(setDeductionRowNote);
 
   const detailKey = ["payroll-deduction-detail", listId];
   const detailQuery = useQuery({
@@ -448,9 +463,20 @@ function DeductionListView({
     }
   };
 
-  const handleAddForRider = async (riderId: string, amount: number) => {
+  const handleNoteSave = async (rowId: string, note: string | null) => {
     try {
-      await addForRiderFn({ data: { listId, riderId, amount } });
+      await setNoteFn({ data: { rowId, note } });
+      toast.success(t("invoices.noteSaved"));
+      await queryClient.invalidateQueries({ queryKey: detailKey });
+    } catch (err) {
+      toast.error(errText(err, t("invoices.toastCellSaveFailed")));
+      throw err;
+    }
+  };
+
+  const handleAddForRider = async (riderId: string, amount: number, note: string | null) => {
+    try {
+      await addForRiderFn({ data: { listId, riderId, amount, note } });
       toast.success(t("invoices.deductionListSaved"));
       await refreshAll();
     } catch (err) {
@@ -502,6 +528,7 @@ function DeductionListView({
       if (isDebt) middle[t("invoices.deductionCarried")] = r.carried;
       middle[t("invoices.deductionDeductedTotal")] = r.deducted;
       middle[t("invoices.deductionRemaining")] = r.remaining;
+      if (r.note) middle[t("invoices.noteTitle")] = r.note;
       return buildExportRow(r, middle, t);
     });
     triggerExcelDownload(
@@ -752,6 +779,13 @@ function DeductionListView({
                                 {t("invoices.unmatchedLabel")}: {r.matchedKey}
                               </Badge>
                             )}
+                            <RiderNoteButton
+                              note={r.note}
+                              riderLabel={r.riderName ?? r.matchedKey}
+                              canEdit={canEdit}
+                              onSave={(n) => handleNoteSave(r.id, n)}
+                              t={t}
+                            />
                             <IdentitySubtext
                               iqamaNumber={r.iqamaNumber}
                               idNumber={r.idNumber}

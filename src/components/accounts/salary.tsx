@@ -54,6 +54,8 @@ import {
   setSummaryColumnRole,
   deleteSummaryColumn,
   computeInvoiceRowTotal,
+  getSalaryNotes,
+  setSalaryNote,
   type ColumnRole,
   type MonthlySummaryManualColumn,
   type MonthlySummaryRow,
@@ -77,6 +79,9 @@ import {
   buildExportRow,
   roleSign,
   IdentitySubtext,
+  RiderNoteButton,
+  StatGroup,
+  StatTile,
   STICKY_HEAD,
   STICKY_CORNER_CHECK,
   STICKY_CORNER_NAME,
@@ -227,6 +232,26 @@ export function MonthlySummaryView({
   const removeDeductionFn = useServerFn(removeDeductionFromMonth);
   const setDeductionEntryFn = useServerFn(setDeductionEntry);
   const syncCarryoverFn = useServerFn(syncSalaryCarryover);
+  const setSalaryNoteFn = useServerFn(setSalaryNote);
+
+  const notesKey = ["payroll-salary-notes", companyId, month, year];
+  const notesQuery = useQuery({
+    queryKey: notesKey,
+    queryFn: () => getSalaryNotes(supabase, companyId, Number(month), Number(year)),
+  });
+  const notes = notesQuery.data ?? {};
+  const handleNoteSave = async (rowKey: string, note: string | null) => {
+    try {
+      await setSalaryNoteFn({
+        data: { month: Number(month), year: Number(year), rowKey, note },
+      });
+      toast.success(t("invoices.noteSaved"));
+      await queryClient.invalidateQueries({ queryKey: notesKey });
+    } catch (err) {
+      toast.error(errText(err, t("invoices.toastCellSaveFailed")));
+      throw err;
+    }
+  };
 
   const summaryQueryKey = ["payroll-invoices-summary", companyId, month, year];
   const summaryQuery = useQuery({
@@ -553,6 +578,35 @@ export function MonthlySummaryView({
     return out;
   }, [salaryRows, appliedLists]);
 
+  // The quick summary: each invoice's total and all of them together, each
+  // month-level addition/deduction (manual summary columns and the company
+  // deduction lists applied this month), their totals, and the net paid.
+  // An invoice's own internal deduction columns are already inside its
+  // total and are not broken out here — that's the invoice's own summary.
+  const quickTotals = useMemo(() => {
+    const data = summaryQuery.data;
+    const invoicesTotal = (data?.invoiceStats ?? []).reduce((s, x) => s + x.total, 0);
+    const summaryTotals: Record<string, number> = {};
+    let manualAdditions = 0;
+    let manualDeductions = 0;
+    for (const sc of data?.summaryColumns ?? []) {
+      let sum = 0;
+      for (const r of salaryRows) sum += r.summaryValues[sc.id] ?? 0;
+      summaryTotals[sc.id] = sum;
+      if (sc.role === "deduction") manualDeductions += sum;
+      else manualAdditions += sum;
+    }
+    const listsTotal = appliedLists.reduce((s, l) => s + (deductionTotals[l.id] ?? 0), 0);
+    const net = salaryRows.reduce((s, r) => s + r.net, 0);
+    return {
+      invoicesTotal,
+      summaryTotals,
+      manualAdditions,
+      allDeductions: manualDeductions + listsTotal,
+      net,
+    };
+  }, [summaryQuery.data, salaryRows, appliedLists, deductionTotals]);
+
   const extraColumnList = useMemo(() => {
     if (!summaryQuery.data) return [];
     return [...extraColumns].map((key) => {
@@ -579,6 +633,7 @@ export function MonthlySummaryView({
         middle[`${dl.name} (−)`] = r.deductions[dl.id]?.amount ?? "";
       }
       middle[t("invoices.netSalaryLabel")] = r.net;
+      if (notes[r.key]) middle[t("invoices.noteTitle")] = notes[r.key];
       return buildExportRow(
         {
           riderName: r.riderName,
@@ -631,43 +686,61 @@ export function MonthlySummaryView({
           const data = summaryQuery.data!;
           return (
             <>
-              {(data.invoiceStats.length > 0 || data.columnStats.length > 0) && (
+              {data.invoiceStats.length > 0 && (
                 <Card>
                   <CardHeader>
                     <CardTitle className="text-base">{t("invoices.statsTitle")}</CardTitle>
                   </CardHeader>
-                  <CardContent>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
+                  <CardContent className="space-y-4">
+                    <StatGroup title={t("invoices.statsInvoicesGroup")}>
                       {data.invoiceStats.map((s) => (
-                        <div key={s.id} className="rounded-md border px-3 py-2">
-                          <div className="truncate text-xs text-muted-foreground">{s.name}</div>
-                          <div className="font-bold" dir="ltr">
-                            {s.total.toLocaleString()}
-                          </div>
-                        </div>
+                        <StatTile key={s.id} label={s.name} value={s.total} />
                       ))}
-                      {appliedLists.map((l) => (
-                        <div key={`ded-${l.id}`} className="rounded-md border px-3 py-2">
-                          <div className="truncate text-xs text-muted-foreground">{l.name} (−)</div>
-                          <div className="font-bold text-destructive" dir="ltr">
-                            {(deductionTotals[l.id] ?? 0).toLocaleString()}
-                          </div>
-                        </div>
-                      ))}
-                      {data.columnStats.map((s) => (
-                        <div
-                          key={`${s.columnName}::${s.role}`}
-                          className="rounded-md border px-3 py-2"
-                        >
-                          <div className="truncate text-xs text-muted-foreground">
-                            {s.columnName} ({roleSign(s.role)})
-                          </div>
-                          <div className="font-bold" dir="ltr">
-                            {s.total.toLocaleString()}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                      <StatTile
+                        label={t("invoices.statsInvoicesTotal")}
+                        value={quickTotals.invoicesTotal}
+                        strong
+                      />
+                    </StatGroup>
+                    {(data.summaryColumns.length > 0 || appliedLists.length > 0) && (
+                      <StatGroup title={t("invoices.statsAdjustmentsGroup")}>
+                        {data.summaryColumns.map((sc) => (
+                          <StatTile
+                            key={sc.id}
+                            label={`${sc.columnName} (${roleSign(sc.role)})`}
+                            value={quickTotals.summaryTotals[sc.id] ?? 0}
+                            tone={sc.role === "deduction" ? "deduct" : "add"}
+                          />
+                        ))}
+                        {appliedLists.map((l) => (
+                          <StatTile
+                            key={`ded-${l.id}`}
+                            label={`${l.name} (−)`}
+                            value={deductionTotals[l.id] ?? 0}
+                            tone="deduct"
+                          />
+                        ))}
+                      </StatGroup>
+                    )}
+                    <StatGroup title={t("invoices.statsTotalsGroup")}>
+                      {quickTotals.manualAdditions !== 0 && (
+                        <StatTile
+                          label={t("invoices.statsAdditionsTotal")}
+                          value={quickTotals.manualAdditions}
+                          tone="add"
+                        />
+                      )}
+                      <StatTile
+                        label={t("invoices.statsDeductionsTotal")}
+                        value={quickTotals.allDeductions}
+                        tone="deduct"
+                      />
+                      <StatTile
+                        label={t("invoices.statsNetTotal")}
+                        value={quickTotals.net}
+                        strong
+                      />
+                    </StatGroup>
                   </CardContent>
                 </Card>
               )}
@@ -959,6 +1032,13 @@ export function MonthlySummaryView({
                                     {t("invoices.unmatchedLabel")}: {r.matchedKey}
                                   </Badge>
                                 )}
+                                <RiderNoteButton
+                                  note={notes[r.key]}
+                                  riderLabel={r.riderName ?? r.matchedKey ?? ""}
+                                  canEdit={canEdit}
+                                  onSave={(n) => handleNoteSave(r.key, n)}
+                                  t={t}
+                                />
                                 <IdentitySubtext
                                   iqamaNumber={r.iqamaNumber}
                                   idNumber={r.idNumber}

@@ -207,6 +207,32 @@ export interface DeductionRowDetail {
   // Per month "YYYY-MM": amount deducted, and (debt list) amount carried in.
   byMonth: Record<string, number>;
   carriedByMonth: Record<string, number>;
+  note: string | null;
+}
+
+// Each row's note, read on its own so a database that hasn't run the notes
+// migration yet still loads the list (just without notes).
+async function fetchRowNotes(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  listId: string,
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  try {
+    const rows = await fetchAllRows<{ id: string; note: string | null }>(({ from, to }) =>
+      supabase
+        .from("payroll_deduction_rows")
+        .select("id, note")
+        .eq("list_id", listId)
+        .not("note", "is", null)
+        .order("id", { ascending: true })
+        .range(from, to),
+    );
+    for (const r of rows) if (r.note) out.set(r.id, r.note);
+  } catch {
+    // column missing — no notes yet
+  }
+  return out;
 }
 
 export interface DeductionPeriod {
@@ -225,7 +251,7 @@ export async function getDeductionListDetail(
   months: DeductionPeriod[];
   rows: DeductionRowDetail[];
 }> {
-  const [{ data: list }, rows, entries] = await Promise.all([
+  const [{ data: list }, rows, entries, notes] = await Promise.all([
     supabase
       .from("payroll_deduction_lists")
       .select("id, name, percent, kind")
@@ -233,6 +259,7 @@ export async function getDeductionListDetail(
       .maybeSingle(),
     fetchRows(supabase, { listId }, true),
     fetchEntries(supabase, { listId }),
+    fetchRowNotes(supabase, listId),
   ]);
   if (!list) throw new Error("قائمة الخصم غير موجودة أو لا تتبع شركتك");
 
@@ -275,6 +302,7 @@ export async function getDeductionListDetail(
         remaining: round2(balance + carried - deducted),
         byMonth,
         carriedByMonth,
+        note: notes.get(r.id) ?? null,
       };
     }),
   };
@@ -735,6 +763,7 @@ export const addDeductionForRider = createServerFn({ method: "POST" })
         listId: z.string().uuid(),
         riderId: z.string().uuid(),
         amount: z.number().finite(),
+        note: z.string().trim().max(2000).nullable().optional(),
       })
       .parse(d),
   )
@@ -757,12 +786,16 @@ export const addDeductionForRider = createServerFn({ method: "POST" })
       .eq("list_id", data.listId)
       .eq("rider_id", data.riderId)
       .maybeSingle();
+    // The note is only sent when one was typed, so adding without a note
+    // never touches (or needs) the note column.
+    const noteField = data.note ? { note: data.note } : {};
     if (existing) {
       const { error } = await supabase
         .from("payroll_deduction_rows")
         .update({
           balance: (toNum(existing.balance) ?? 0) + data.amount,
           updated_at: new Date().toISOString(),
+          ...noteField,
         })
         .eq("id", existing.id);
       if (error) throw new Error(error.message);
@@ -774,6 +807,7 @@ export const addDeductionForRider = createServerFn({ method: "POST" })
       rider_id: data.riderId,
       matched_key: rider.iqama_number ?? rider.id_number ?? rider.id,
       balance: data.amount,
+      ...noteField,
     });
     if (error) throw new Error(error.message);
     return { ok: true };
@@ -790,6 +824,25 @@ export const updateDeductionBalance = createServerFn({ method: "POST" })
     const { data: updated, error } = await supabase
       .from("payroll_deduction_rows")
       .update({ balance: data.balance, updated_at: new Date().toISOString() })
+      .eq("id", data.rowId)
+      .eq("company_id", companyId)
+      .select("id");
+    if (error) throw new Error(error.message);
+    if (!updated || updated.length === 0) throw new Error("الصف غير موجود أو لا يتبع شركتك");
+    return { ok: true };
+  });
+
+export const setDeductionRowNote = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z.object({ rowId: z.string().uuid(), note: z.string().trim().max(2000).nullable() }).parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const companyId = await resolveAccountsCompany(supabase, userId, "deductions", true);
+    const { data: updated, error } = await supabase
+      .from("payroll_deduction_rows")
+      .update({ note: data.note || null })
       .eq("id", data.rowId)
       .eq("company_id", companyId)
       .select("id");
