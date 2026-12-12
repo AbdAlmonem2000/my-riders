@@ -85,6 +85,7 @@ import {
   deleteRiderDocument,
   getRiderDocumentDownloadUrl,
   updateRiderDocumentNote,
+  syncRiderPhotos,
 } from "@/lib/documents.functions";
 import { hasDocThumbnail, makeDocThumbnail } from "@/lib/doc-thumbnail";
 import { checkIsAdmin } from "@/lib/reports.functions";
@@ -1322,6 +1323,22 @@ function AdminDocuments() {
   // delete — enforced again server-side (and at the storage/RLS layer),
   // this just keeps the UI from offering actions that would be rejected.
   const canWrite = adminCheck.data ? adminCheck.data.documentsAccess === "full" : true;
+
+  // Once per visit, in the background: riders whose photo and "الصورة
+  // الشخصية" document drifted apart are brought back to one image.
+  const syncPhotosFn = useServerFn(syncRiderPhotos);
+  const photoSync = useQuery({
+    queryKey: ["sync-rider-photos"],
+    enabled: adminCheck.data?.documentsAccess === "full",
+    staleTime: 10 * 60_000,
+    retry: false,
+    queryFn: () => syncPhotosFn(),
+  });
+  useEffect(() => {
+    if (!photoSync.data?.fixed) return;
+    queryClient.invalidateQueries({ queryKey: ["company-riders"] });
+    queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
+  }, [photoSync.data, queryClient]);
   const canRotatePhotos = adminCheck.data?.ridersAccess === "full";
 
   const ridersQuery = useQuery({

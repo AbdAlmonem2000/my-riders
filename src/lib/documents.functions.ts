@@ -194,6 +194,156 @@ export async function copyBetweenBuckets(
   if (error) throw new Error(error.message ?? "تعذر نسخ الصورة");
 }
 
+// ------------------------------------------------------------
+// Rider photo ⇄ "الصورة الشخصية" document
+// ------------------------------------------------------------
+// One photo, three places: the Documents slot, the rider's own page, and
+// the rider's data (admin edit). Whichever changes it, both copies (the
+// public riders.photo_url and the private document) end up the same image.
+
+const PUBLIC_PHOTO_MARK = "/storage/v1/object/public/rider-photos/";
+
+// The path inside the rider-photos bucket, or null for an outside link.
+export function publicPhotoPath(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const i = url.indexOf(PUBLIC_PHOTO_MARK);
+  if (i < 0) return null;
+  const path = url.slice(i + PUBLIC_PHOTO_MARK.length).split("?")[0];
+  try {
+    return decodeURIComponent(path) || null;
+  } catch {
+    return path || null;
+  }
+}
+
+// Every upload path ends "-<Date.now()>.<ext>" — when that copy was made.
+function stampOf(path: string | null | undefined): number | null {
+  const m = path ? /-(\d{12,14})\.[a-z0-9]+$/i.exec(path) : null;
+  return m ? Number(m[1]) : null;
+}
+
+const extOf = (path: string) => (/\.[a-zA-Z0-9]+$/.exec(path)?.[0] ?? ".jpg").toLowerCase();
+
+// Copies a public rider photo into the private personal_photo document.
+export async function mirrorPhotoToDocument(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  companyId: string,
+  riderId: string,
+  publicPath: string,
+): Promise<void> {
+  const ext = extOf(publicPath);
+  const privatePath = `${companyId}/${riderId}/personal_photo-${Date.now()}${ext}`;
+  await copyBetweenBuckets(db, "rider-photos", publicPath, "rider-documents", privatePath);
+  const { data: prev } = await db
+    .from("rider_documents")
+    .select("storage_path")
+    .eq("rider_id", riderId)
+    .eq("doc_type", "personal_photo")
+    .maybeSingle();
+  const { error } = await db.from("rider_documents").upsert(
+    {
+      company_id: companyId,
+      rider_id: riderId,
+      doc_type: "personal_photo",
+      storage_path: privatePath,
+      file_name: `photo${ext}`,
+      card_number: null,
+      plate_number: null,
+      expiry_date: null,
+      needs_expiry: false,
+      label: null,
+      uploaded_at: new Date().toISOString(),
+    },
+    { onConflict: "rider_id,doc_type" },
+  );
+  if (error) throw new Error(error.message);
+  if (prev?.storage_path && prev.storage_path !== privatePath) {
+    await db.storage.from("rider-documents").remove([prev.storage_path]);
+  }
+}
+
+// Copies the personal_photo document out to the public rider photo.
+export async function mirrorDocumentToPhoto(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  riderId: string,
+  storagePath: string,
+): Promise<void> {
+  const publicPath = `${riderId}-${Date.now()}${extOf(storagePath)}`;
+  await copyBetweenBuckets(db, "rider-documents", storagePath, "rider-photos", publicPath);
+  const { data: pub } = db.storage.from("rider-photos").getPublicUrl(publicPath);
+  const { error } = await db
+    .from("riders")
+    .update({ photo_url: pub.publicUrl, photo_rotation: 0 })
+    .eq("id", riderId);
+  if (error) throw new Error(error.message);
+}
+
+// Brings riders whose two copies drifted apart (photos changed before the
+// two were linked, or from the rider's data) back to one image: the newer
+// copy wins; a rider with only one copy gets it in the other place too.
+// Runs in the background when the Documents page opens; a bounded number
+// per call so it never holds the page up.
+export const syncRiderPhotos = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { supabase, userId } = context;
+    let companyId: string;
+    try {
+      companyId = await resolveDocumentsCompany(supabase, userId, true);
+    } catch {
+      return { fixed: 0 }; // view-only accounts don't write
+    }
+    const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
+    const [{ data: riders, error: rErr }, { data: docs, error: dErr }] = await Promise.all([
+      db.from("riders").select("id, photo_url").eq("company_id", companyId).is("deleted_at", null),
+      db
+        .from("rider_documents")
+        .select("rider_id, storage_path")
+        .eq("company_id", companyId)
+        .eq("doc_type", "personal_photo"),
+    ]);
+    if (rErr) throw new Error(rErr.message);
+    if (dErr) throw new Error(dErr.message);
+    const docBy = new Map<string, string>();
+    for (const d of (docs ?? []) as { rider_id: string; storage_path: string | null }[])
+      if (d.storage_path) docBy.set(d.rider_id, d.storage_path);
+
+    // Copies made by one upload are seconds apart; more than this apart
+    // means one side was changed on its own later.
+    const SAME_UPLOAD_MS = 10 * 60_000;
+    const LIMIT = 40;
+    let fixed = 0;
+    for (const r of (riders ?? []) as { id: string; photo_url: string | null }[]) {
+      if (fixed >= LIMIT) break;
+      const pub = publicPhotoPath(r.photo_url);
+      const doc = docBy.get(r.id) ?? null;
+      try {
+        if (pub && !doc) {
+          await mirrorPhotoToDocument(db, companyId, r.id, pub);
+          fixed++;
+        } else if (doc && !pub) {
+          // The document is the main photo — it replaces an empty photo
+          // or an outside link.
+          await mirrorDocumentToPhoto(db, r.id, doc);
+          fixed++;
+        } else if (pub && doc) {
+          const tp = stampOf(pub);
+          const td = stampOf(doc);
+          if (tp === null || td === null || Math.abs(tp - td) <= SAME_UPLOAD_MS) continue;
+          if (tp > td) await mirrorPhotoToDocument(db, companyId, r.id, pub);
+          else await mirrorDocumentToPhoto(db, r.id, doc);
+          fixed++;
+        }
+      } catch (err) {
+        // A missing/broken file on one rider shouldn't stop the rest.
+        console.error("syncRiderPhotos", r.id, err);
+      }
+    }
+    return { fixed };
+  });
+
 const UploadInput = z.object({
   riderId: z.string().uuid(),
   docType: DocTypeSchema,

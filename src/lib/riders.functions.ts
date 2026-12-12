@@ -10,6 +10,22 @@ import {
   type RiderIdentity,
 } from "@/lib/rider-identity";
 import { fetchAllRows } from "@/lib/supabase-paginate";
+import { mirrorPhotoToDocument, publicPhotoPath } from "@/lib/documents.functions";
+
+// A photo set from the rider's data is the same photo as the rider's
+// "الصورة الشخصية" document — copied there too, so both stay one image.
+async function linkPhotoToDocument(companyId: string, riderId: string, photo: string | null) {
+  const path = publicPhotoPath(photo);
+  if (!path) return;
+  try {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    await mirrorPhotoToDocument(supabaseAdmin, companyId, riderId, path);
+  } catch (err) {
+    // The rider itself is saved; the document copy is caught up by the
+    // Documents page's photo sync.
+    console.error("linkPhotoToDocument", riderId, err);
+  }
+}
 
 const RowSchema = z.record(z.string(), z.unknown());
 
@@ -503,6 +519,7 @@ export const createRider = createServerFn({ method: "POST" })
       }
       throw new Error(error?.message ?? "فشل إضافة المندوب");
     }
+    await linkPhotoToDocument(companyId, created.id, photo);
     return { id: created.id };
   });
 
@@ -519,9 +536,13 @@ export const updateRider = createServerFn({ method: "POST" })
     // constraint, so the error message is clear.
     const { data: existingRaw } = await supabase
       .from("riders")
-      .select("id, iqama_number, id_number, rider_name")
+      .select("id, iqama_number, id_number, rider_name, photo_url")
       .eq("company_id", companyId)
       .is("deleted_at", null);
+    const previousPhoto =
+      ((existingRaw ?? []) as { id: string; photo_url: string | null }[]).find(
+        (r) => r.id === data.riderId,
+      )?.photo_url ?? null;
     // Only same-field collisions count here: an ID equal to another rider's
     // ID, or an Iqama equal to another rider's Iqama — not an ID that happens
     // to equal someone else's Iqama.
@@ -552,6 +573,7 @@ export const updateRider = createServerFn({ method: "POST" })
     if (!updated || updated.length === 0) {
       throw new Error("لم يتم تحديث المندوب — تأكد أنه يتبع شركتك");
     }
+    if (photo && photo !== previousPhoto) await linkPhotoToDocument(companyId, data.riderId, photo);
     return { ok: true };
   });
 
