@@ -457,6 +457,7 @@ export type Database = {
           label: string | null;
           last_updated_by: string;
           needs_expiry: boolean;
+          note: string | null;
           plate_number: string | null;
           rider_id: string;
           storage_path: string | null;
@@ -472,6 +473,7 @@ export type Database = {
           label?: string | null;
           last_updated_by?: string;
           needs_expiry?: boolean;
+          note?: string | null;
           plate_number?: string | null;
           rider_id: string;
           storage_path?: string | null;
@@ -487,6 +489,7 @@ export type Database = {
           label?: string | null;
           last_updated_by?: string;
           needs_expiry?: boolean;
+          note?: string | null;
           plate_number?: string | null;
           rider_id?: string;
           storage_path?: string | null;
@@ -1144,6 +1147,7 @@ export type Database = {
           created_by: string | null;
           id: string;
           kind: string;
+          leftover_to: string;
           month: number | null;
           name: string;
           percent: number | null;
@@ -1155,6 +1159,7 @@ export type Database = {
           created_by?: string | null;
           id?: string;
           kind?: string;
+          leftover_to?: string;
           month?: number | null;
           name: string;
           percent?: number | null;
@@ -1166,6 +1171,7 @@ export type Database = {
           created_by?: string | null;
           id?: string;
           kind?: string;
+          leftover_to?: string;
           month?: number | null;
           name?: string;
           percent?: number | null;

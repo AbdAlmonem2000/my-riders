@@ -212,7 +212,16 @@ const UploadInput = z.object({
   // Only meaningful for an operating-card-type document (fixed or a custom
   // one named "كرت تشغيل...").
   plateNumber: z.string().trim().max(20).nullable().optional(),
+  // Optional free text kept with the document. Omitted = keep whatever was
+  // there; null/empty = clear it.
+  note: z.string().max(500).nullable().optional(),
 });
+
+const NOTE_MIGRATION_MSG =
+  "لازم تشغّل ملف الـ migration الخاص بنص المستندات (20261212040000_rider_documents_note.sql) الأول";
+function isMissingNoteColumn(err: { message?: string } | null | undefined): boolean {
+  return !!err?.message && /\bnote\b/.test(err.message);
+}
 
 // Uploads (or replaces) one rider's document. The file itself is already in
 // storage by the time this runs — the client uploads it directly then calls
@@ -288,26 +297,46 @@ export const uploadRiderDocument = createServerFn({ method: "POST" })
       );
     }
 
-    const { error } = await supabase.from("rider_documents").upsert(
-      {
-        company_id: companyId,
-        rider_id: data.riderId,
-        doc_type: data.docType,
-        storage_path: data.storagePath,
-        file_name: data.fileName,
-        card_number: isCard ? cardNumber : null,
-        plate_number: isCard ? plateNumber : null,
-        expiry_date: resolveExpiryDate(data.docType, data.expiryDate, needsExpiry),
-        needs_expiry: needsExpiry,
-        label,
-        uploaded_at: new Date().toISOString(),
-        // Admin just uploaded this — any "updated by the rider" flag from a
-        // prior self-service renewal (iqama_photo/driving_license) no
-        // longer applies.
-        last_updated_by: "admin",
-      },
-      { onConflict: "rider_id,doc_type" },
-    );
+    // The note column comes from a later migration — read it separately so
+    // uploads keep working before that migration has been run.
+    let prevNote: string | null = null;
+    if (data.note === undefined) {
+      const { data: noteRow } = await supabase
+        .from("rider_documents")
+        .select("note")
+        .eq("rider_id", data.riderId)
+        .eq("doc_type", data.docType)
+        .maybeSingle();
+      prevNote = (noteRow as { note?: string | null } | null)?.note ?? null;
+    }
+    const note = data.note === undefined ? prevNote : data.note?.trim() || null;
+
+    const row = {
+      company_id: companyId,
+      rider_id: data.riderId,
+      doc_type: data.docType,
+      storage_path: data.storagePath,
+      file_name: data.fileName,
+      card_number: isCard ? cardNumber : null,
+      plate_number: isCard ? plateNumber : null,
+      expiry_date: resolveExpiryDate(data.docType, data.expiryDate, needsExpiry),
+      needs_expiry: needsExpiry,
+      label,
+      uploaded_at: new Date().toISOString(),
+      // Admin just uploaded this — any "updated by the rider" flag from a
+      // prior self-service renewal (iqama_photo/driving_license) no
+      // longer applies.
+      last_updated_by: "admin",
+    };
+    let { error } = await supabase
+      .from("rider_documents")
+      .upsert({ ...row, note }, { onConflict: "rider_id,doc_type" });
+    if (error && isMissingNoteColumn(error)) {
+      if (note) throw new Error(NOTE_MIGRATION_MSG);
+      ({ error } = await supabase
+        .from("rider_documents")
+        .upsert(row, { onConflict: "rider_id,doc_type" }));
+    }
     if (error) throw new Error(error.message);
 
     if (prev?.storage_path && prev.storage_path !== data.storagePath) {
@@ -417,6 +446,33 @@ export const updateRiderDocumentExpiry = createServerFn({ method: "POST" })
       .eq("company_id", companyId);
     if (error) throw new Error(error.message);
 
+    return { ok: true };
+  });
+
+// Sets (or clears) just the free text kept with an existing document.
+export const updateRiderDocumentNote = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        riderId: z.string().uuid(),
+        docType: DocTypeSchema,
+        note: z.string().max(500).nullable(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const companyId = await resolveDocumentsCompany(supabase, userId, true);
+    const { data: updated, error } = await supabase
+      .from("rider_documents")
+      .update({ note: data.note?.trim() || null })
+      .eq("rider_id", data.riderId)
+      .eq("doc_type", data.docType)
+      .eq("company_id", companyId)
+      .select("id");
+    if (error) throw new Error(isMissingNoteColumn(error) ? NOTE_MIGRATION_MSG : error.message);
+    if (!updated?.length) throw new Error("المستند غير موجود");
     return { ok: true };
   });
 

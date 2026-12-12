@@ -564,6 +564,21 @@ export async function getMonthlySummary(
   month: number,
   year: number,
 ): Promise<MonthlySummaryResult> {
+  // The month's manual columns don't depend on the invoices — read
+  // alongside them instead of after every invoice has loaded. (A query
+  // builder only sends when awaited/then'd — Promise.resolve starts it now.)
+  const sColsPromise: Promise<{
+    data: { id: string; column_name: string; role: string; note: string | null }[] | null;
+    error: { message: string } | null;
+  }> = Promise.resolve(
+    supabase
+      .from("payroll_summary_columns")
+      .select("id, column_name, role, note")
+      .eq("company_id", companyId)
+      .eq("month", month)
+      .eq("year", year)
+      .order("created_at", { ascending: true }),
+  );
   const invoices = await listInvoices(supabase, companyId, month, year);
   const rowMap = new Map<string, MonthlySummaryRow>();
   const availableColumns: MonthlySummaryColumnMeta[] = [];
@@ -630,13 +645,7 @@ export async function getMonthlySummary(
   // The summary's own manual columns, applied on top of every invoice's
   // net — a value for a row key no longer in any invoice is simply not
   // shown (and not counted), it isn't an error.
-  const { data: sCols, error: sColsErr } = await supabase
-    .from("payroll_summary_columns")
-    .select("id, column_name, role, note")
-    .eq("company_id", companyId)
-    .eq("month", month)
-    .eq("year", year)
-    .order("created_at", { ascending: true });
+  const { data: sCols, error: sColsErr } = await sColsPromise;
   if (sColsErr) throw new Error(sColsErr.message);
   const summaryColumns: MonthlySummaryManualColumn[] = (sCols ?? []).map(
     (c: { id: string; column_name: string; role: string; note: string | null }) => ({
@@ -1316,7 +1325,10 @@ async function fillInvoiceColumn(
       .order("id", { ascending: true })
       .range(from, to),
   );
-  for (let i = 0; i < rows.length; i += CHUNK) await applyTo(rows.slice(i, i + CHUNK));
+  // Chunks are independent rows — written together, not one after another.
+  const chunks: RowLite[][] = [];
+  for (let i = 0; i < rows.length; i += CHUNK) chunks.push(rows.slice(i, i + CHUNK));
+  await Promise.all(chunks.map(applyTo));
 }
 
 export const addInvoiceManualColumn = createServerFn({ method: "POST" })

@@ -6,12 +6,16 @@ import { listCustomOperatingCardLabels } from "@/lib/operating-cards.functions";
 import { toast } from "sonner";
 import {
   AlertTriangle,
+  CarFront,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Download,
   Eye,
   FileText,
+  IdCard,
   Loader2,
+  MessageSquareText,
   MoreVertical,
   Pencil,
   Plus,
@@ -32,6 +36,7 @@ import { RiderPhoto } from "@/components/rider-photo";
 import { BulkDocumentsUpload } from "@/components/bulk-documents-upload";
 import { ViewModeToggle } from "@/components/view-mode-toggle";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -79,7 +84,9 @@ import {
   updateRiderDocumentExpiry,
   deleteRiderDocument,
   getRiderDocumentDownloadUrl,
+  updateRiderDocumentNote,
 } from "@/lib/documents.functions";
+import { hasDocThumbnail, makeDocThumbnail } from "@/lib/doc-thumbnail";
 import { checkIsAdmin } from "@/lib/reports.functions";
 import { fetchAllRows } from "@/lib/supabase-paginate";
 import {
@@ -120,45 +127,7 @@ interface RiderRow {
   photo_rotation: number;
   area: string | null;
   extra?: unknown;
-}
-
-// Everything the Riders page has on file for this rider — the fixed fields
-// plus whatever extra columns the company keeps per rider.
-function RiderDetailsSection({
-  rider,
-  t,
-}: {
-  rider: RiderRow;
-  t: (key: TranslationKey) => string;
-}) {
-  const extra =
-    rider.extra && typeof rider.extra === "object" && !Array.isArray(rider.extra)
-      ? Object.entries(rider.extra as Record<string, unknown>).filter(
-          ([, v]) => v !== null && v !== undefined && String(v).trim() !== "",
-        )
-      : [];
-  const fields: [string, string, boolean][] = [
-    [t("admin.riderNameLabel"), rider.rider_name || "—", false],
-    [t("admin.tableIqama"), rider.iqama_number || "—", true],
-    [t("admin.tableIdNumber"), rider.id_number || "—", true],
-    [t("admin.riderAreaLabel"), rider.area || "—", false],
-    ...extra.map(([k, v]): [string, string, boolean] => [k, String(v), false]),
-  ];
-  return (
-    <div className="rounded-lg border p-3">
-      <div className="mb-2 text-sm font-medium">{t("documents.riderDetailsTitle")}</div>
-      <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 text-sm sm:grid-cols-2">
-        {fields.map(([label, value, mono], i) => (
-          <div key={i} className="flex min-w-0 gap-2">
-            <dt className="shrink-0 text-muted-foreground">{label}:</dt>
-            <dd className={"min-w-0 break-words font-medium" + (mono ? " font-mono" : "")}>
-              {value}
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  );
+  is_blocked?: boolean | null;
 }
 
 interface DocRow {
@@ -174,6 +143,7 @@ interface DocRow {
   uploaded_at: string;
   needs_expiry: boolean;
   last_updated_by: string;
+  note?: string | null;
 }
 
 function docTypeKey(dt: DocType): TranslationKey {
@@ -217,7 +187,9 @@ type UploadFn = (
   label?: string | null,
   plateNumber?: string | null,
   needsExpiry?: boolean | null,
+  note?: string | null,
 ) => Promise<boolean>;
+type UpdateNoteFn = (docType: string, note: string | null) => Promise<boolean>;
 type UpdateExpiryFn = (
   docType: string,
   expiryDate: string,
@@ -225,7 +197,42 @@ type UpdateExpiryFn = (
   plateNumber?: string | null,
 ) => Promise<boolean>;
 
+// "Add text with the document" — optional, like the expiry date: a tick
+// opens a text box, unticking drops the text.
+function NoteField({
+  enabled,
+  onEnabledChange,
+  value,
+  onChange,
+  t,
+}: {
+  enabled: boolean;
+  onEnabledChange: (v: boolean) => void;
+  value: string;
+  onChange: (v: string) => void;
+  t: (key: TranslationKey) => string;
+}) {
+  return (
+    <div className="space-y-1">
+      <label className="flex cursor-pointer items-center gap-2 text-xs">
+        <Checkbox checked={enabled} onCheckedChange={(v) => onEnabledChange(!!v)} />
+        {t("documents.noteToggle")}
+      </label>
+      {enabled && (
+        <Textarea
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          maxLength={500}
+          rows={2}
+          placeholder={t("documents.notePlaceholder")}
+        />
+      )}
+    </div>
+  );
+}
+
 function DocumentSlot({
+  riderId,
   docType,
   title,
   doc,
@@ -236,10 +243,12 @@ function DocumentSlot({
   t,
   onUpload,
   onUpdateExpiry,
+  onUpdateNote,
   onDelete,
   onView,
   onDownload,
 }: {
+  riderId: string;
   docType: string;
   title: string;
   doc: DocRow | undefined;
@@ -250,11 +259,14 @@ function DocumentSlot({
   t: (key: TranslationKey) => string;
   onUpload: UploadFn;
   onUpdateExpiry: UpdateExpiryFn;
+  onUpdateNote: UpdateNoteFn;
   onDelete: (docType: string) => void;
   onView: (docType: string) => void;
   onDownload: (docType: string) => void;
 }) {
-  const [mode, setMode] = useState<"view" | "upload" | "editDate">("view");
+  const [mode, setMode] = useState<"view" | "upload" | "editDate" | "editNote">("view");
+  const [noteOn, setNoteOn] = useState(!!doc?.note);
+  const [note, setNote] = useState(doc?.note ?? "");
   const [file, setFile] = useState<File | null>(null);
   const [expiryDate, setExpiryDate] = useState(doc?.expiry_date ?? "");
   const [cardNumber, setCardNumber] = useState(doc?.card_number ?? "");
@@ -284,8 +296,22 @@ function DocumentSlot({
     setExpiryDate(doc?.expiry_date ?? "");
     setCardNumber(doc?.card_number ?? "");
     setPlateNumber(doc?.plate_number ?? "");
+    setNoteOn(!!doc?.note);
+    setNote(doc?.note ?? "");
     setFile(null);
     setMode("upload");
+  };
+
+  const startEditNote = () => {
+    setNoteOn(true);
+    setNote(doc?.note ?? "");
+    setMode("editNote");
+  };
+
+  const submitEditNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await onUpdateNote(docType, noteOn ? note.trim() || null : null);
+    if (ok) setMode("view");
   };
 
   const startEditDate = () => {
@@ -318,6 +344,8 @@ function DocumentSlot({
       isOperatingCard ? cardNumber.trim() : null,
       undefined,
       isOperatingCard ? plateNumber.trim() || null : null,
+      undefined,
+      noteOn ? note.trim() || null : null,
     );
     if (ok) {
       setMode("view");
@@ -347,14 +375,24 @@ function DocumentSlot({
   };
 
   return (
-    <div className="rounded-lg border p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-          <span className="text-sm font-medium">{title}</span>
+    <div className="rounded-lg border p-2.5 text-[13px]">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span className="truncate text-xs font-semibold">{title}</span>
         </div>
         <StatusBadge status={status} daysLeft={daysLeft} t={t} />
       </div>
+
+      {hasFile && (
+        <DocThumb
+          riderId={riderId}
+          doc={doc}
+          docType={docType}
+          onView={onView}
+          className="mt-2 h-20 w-full"
+        />
+      )}
 
       {docType === "vehicle_registration" && (
         <p className="mt-1.5 text-[11px] text-muted-foreground">
@@ -395,6 +433,12 @@ function DocumentSlot({
               {t("documents.plateNumberLabel")}: {doc.plate_number}
             </div>
           )}
+          {doc.note && (
+            <div className="mt-1 flex items-start gap-1.5 whitespace-pre-wrap rounded-md bg-muted/60 px-2 py-1.5 text-foreground">
+              <MessageSquareText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 break-words">{doc.note}</span>
+            </div>
+          )}
         </div>
       ) : (
         <p className="mt-2 text-xs text-muted-foreground">{t("documents.notUploadedYet")}</p>
@@ -420,6 +464,12 @@ function DocumentSlot({
                   <DropdownMenuItem onClick={startEditDate}>
                     <Pencil className="h-3.5 w-3.5" />
                     {t("documents.editDateTooltip")}
+                  </DropdownMenuItem>
+                )}
+                {canWrite && (
+                  <DropdownMenuItem onClick={startEditNote}>
+                    <MessageSquareText className="h-3.5 w-3.5" />
+                    {t(doc.note ? "documents.editNote" : "documents.addNote")}
                   </DropdownMenuItem>
                 )}
                 {hasFile && (
@@ -518,6 +568,13 @@ function DocumentSlot({
               />
             </div>
           )}
+          <NoteField
+            enabled={noteOn}
+            onEnabledChange={setNoteOn}
+            value={note}
+            onChange={setNote}
+            t={t}
+          />
           <div className="flex items-center gap-2 pt-1">
             <Button type="submit" size="sm" disabled={saving}>
               {saving ? (
@@ -579,6 +636,26 @@ function DocumentSlot({
           </div>
         </form>
       )}
+
+      {mode === "editNote" && (
+        <form onSubmit={submitEditNote} className="mt-3 space-y-2 rounded-md bg-muted/40 p-2.5">
+          <NoteField
+            enabled={noteOn}
+            onEnabledChange={setNoteOn}
+            value={note}
+            onChange={setNote}
+            t={t}
+          />
+          <div className="flex items-center gap-2 pt-1">
+            <Button type="submit" size="sm" disabled={saving}>
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t("admin.save")}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setMode("view")}>
+              {t("documents.cancelButton")}
+            </Button>
+          </div>
+        </form>
+      )}
     </div>
   );
 }
@@ -599,6 +676,8 @@ function AddCustomDocument({
   const [needsExpiry, setNeedsExpiry] = useState(true);
   const [cardNumber, setCardNumber] = useState("");
   const [plateNumber, setPlateNumber] = useState("");
+  const [noteOn, setNoteOn] = useState(false);
+  const [note, setNote] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
   // Operating-card types already in use in the company ("كرت تشغيل ..."),
@@ -643,6 +722,7 @@ function AddCustomDocument({
       matchingCardLabel ?? label.trim(),
       isOperatingCard ? plateNumber.trim() || null : null,
       needsExpiry,
+      noteOn ? note.trim() || null : null,
     );
     if (ok) {
       setOpen(false);
@@ -652,6 +732,8 @@ function AddCustomDocument({
       setNeedsExpiry(true);
       setCardNumber("");
       setPlateNumber("");
+      setNoteOn(false);
+      setNote("");
       if (fileRef.current) fileRef.current.value = "";
     }
   };
@@ -752,6 +834,13 @@ function AddCustomDocument({
           <DateInputDMY value={expiryDate} onChange={setExpiryDate} />
         </div>
       )}
+      <NoteField
+        enabled={noteOn}
+        onEnabledChange={setNoteOn}
+        value={note}
+        onChange={setNote}
+        t={t}
+      />
       <div className="flex items-center gap-2 pt-1">
         <Button type="submit" size="sm" disabled={saving}>
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t("documents.uploadButton")}
@@ -764,40 +853,176 @@ function AddCustomDocument({
   );
 }
 
-function RiderDocumentsDialog({
+// Extra fields that are really car details — shown in the car card on the
+// profile instead of mixed into "extra data".
+const CAR_KEY = /سيار|عربي|موديل|مركب|ماركة|لون|car|vehicle|model/i;
+
+// A small preview of an uploaded document — an image scaled down, or a
+// PDF's first page — built once per file and kept in the query cache.
+// Click opens the full file, same as "view".
+function DocThumb({
+  riderId,
+  doc,
+  docType,
+  onView,
+  className,
+}: {
+  riderId: string;
+  doc: DocRow | undefined;
+  docType: string;
+  onView: (docType: string) => void;
+  className: string;
+}) {
+  const downloadUrlFn = useServerFn(getRiderDocumentDownloadUrl);
+  const fileName = doc?.file_name ?? doc?.storage_path ?? "";
+  const canPreview = !!doc?.storage_path && hasDocThumbnail(fileName);
+  const thumb = useQuery({
+    queryKey: ["rider-doc-thumb", doc?.id, doc?.storage_path],
+    enabled: canPreview,
+    staleTime: Infinity,
+    gcTime: 30 * 60_000,
+    retry: 1,
+    queryFn: async () => {
+      const { url } = await downloadUrlFn({ data: { riderId, docType, preview: true } });
+      return makeDocThumbnail(fileName, url);
+    },
+  });
+  if (!doc?.storage_path) {
+    return (
+      <div
+        className={`flex items-center justify-center rounded-lg border border-dashed bg-muted/40 text-muted-foreground ${className}`}
+      >
+        <FileText className="h-8 w-8 opacity-40" />
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onView(docType)}
+      className={`group relative flex items-center justify-center overflow-hidden rounded-lg border bg-muted/40 ${className}`}
+    >
+      {thumb.data ? (
+        <img
+          src={thumb.data}
+          alt=""
+          className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
+        />
+      ) : canPreview && thumb.isLoading ? (
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      ) : (
+        <FileText className="h-10 w-10 text-muted-foreground" />
+      )}
+      <span className="absolute inset-0 flex items-center justify-center bg-black/0 text-white opacity-0 transition group-hover:bg-black/30 group-hover:opacity-100">
+        <Eye className="h-6 w-6" />
+      </span>
+    </button>
+  );
+}
+
+// A Saudi-style number plate drawn from whatever was typed as the plate
+// number: Arabic letters on top, digits/Latin below, the KSA strip beside.
+function PlateView({ plate }: { plate: string }) {
+  const arabic = plate.match(/[؀-ۿ]/g)?.join(" ") ?? "";
+  const latin = plate.replace(/[؀-ۿ]/g, "").replace(/\s+/g, " ").trim();
+  return (
+    <div
+      dir="ltr"
+      className="mx-auto flex w-full max-w-64 overflow-hidden rounded-lg border-[3px] border-neutral-800 bg-white text-neutral-900 shadow-sm dark:border-neutral-300"
+    >
+      <div className="flex-1">
+        {arabic && (
+          <div
+            className="border-b-2 border-neutral-800 py-1 text-center text-xl font-bold"
+            dir="rtl"
+          >
+            {arabic}
+          </div>
+        )}
+        <div className="py-1.5 text-center font-mono text-2xl font-bold tracking-wider">
+          {latin || plate}
+        </div>
+      </div>
+      <div className="flex w-10 flex-col items-center justify-center gap-1 border-s-2 border-neutral-800 bg-neutral-50 text-[10px] font-bold">
+        <span className="text-emerald-700">●</span>
+        KSA
+      </div>
+    </div>
+  );
+}
+
+function ProfileCard({
+  icon: Icon,
+  title,
+  children,
+  className = "",
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  title: string;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`rounded-xl border bg-card p-4 shadow-sm ${className}`}>
+      <div className="mb-3 flex items-center gap-2 font-semibold">
+        <Icon className="h-5 w-5 text-primary" />
+        {title}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function InfoLine({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 py-1 text-sm">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <span
+        className={"min-w-0 break-words text-end font-semibold" + (mono ? " font-mono" : "")}
+        dir={mono ? "ltr" : undefined}
+      >
+        {value}
+      </span>
+    </div>
+  );
+}
+
+// One rider's whole file in one place — opened by clicking the rider on the
+// Documents page: their details, a card per key document (with a preview),
+// plate, car details, and below that every document slot to upload/renew.
+function RiderProfileDialog({
   rider,
+  open,
+  onOpenChange,
   docs,
   allCardDocs,
   savingDocType,
   canWrite,
+  canRotatePhotos,
   t,
   onUpload,
   onUpdateExpiry,
+  onUpdateNote,
   onDelete,
   onView,
   onDownload,
-  defaultOpen = false,
-  onClose,
 }: {
-  defaultOpen?: boolean;
-  onClose?: () => void;
   rider: RiderRow;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   docs: DocRow[];
   allCardDocs: DocRow[];
   savingDocType: string | null;
   canWrite: boolean;
+  canRotatePhotos: boolean;
   t: (key: TranslationKey) => string;
   onUpload: UploadFn;
   onUpdateExpiry: UpdateExpiryFn;
+  onUpdateNote: UpdateNoteFn;
   onDelete: (docType: string) => void;
   onView: (docType: string) => void;
   onDownload: (docType: string) => void;
 }) {
-  const [open, setOpenState] = useState(defaultOpen);
-  const setOpen = (v: boolean) => {
-    setOpenState(v);
-    if (!v) onClose?.();
-  };
   const docsByType = useMemo(() => {
     const m = new Map<string, DocRow>();
     for (const d of docs) m.set(d.doc_type, d);
@@ -810,72 +1035,260 @@ function RiderDocumentsDialog({
         .sort((a, b) => (a.uploaded_at < b.uploaded_at ? 1 : -1)),
     [docs],
   );
+  const counts = useMemo(() => {
+    const c: Record<DocStatus, number> = { ok: 0, warning: 0, expired: 0, missing: 0 };
+    for (const dt of DOCUMENTS_PAGE_DOC_TYPES) c[statusOf(docsByType.get(dt), dt)]++;
+    for (const d of customDocs) c[statusOf(d, d.doc_type)]++;
+    return c;
+  }, [docsByType, customDocs]);
+
+  const extra = Object.entries(
+    rider.extra && typeof rider.extra === "object" && !Array.isArray(rider.extra)
+      ? (rider.extra as Record<string, unknown>)
+      : {},
+  )
+    .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== "")
+    .map(([k, v]) => [k, String(v)] as const);
+  const carFields = extra.filter(([k]) => CAR_KEY.test(k));
+  const otherFields = extra.filter(([k]) => !CAR_KEY.test(k));
+
+  const operatingCard = docsByType.get("operating_card");
+  const plate = operatingCard?.plate_number?.trim() || "";
+
+  const overall: { label: TranslationKey; className: string } =
+    counts.expired > 0
+      ? { label: "profile.hasExpired", className: "bg-red-100 text-red-700" }
+      : counts.warning > 0
+        ? { label: "profile.needsAttention", className: "bg-amber-100 text-amber-700" }
+        : counts.missing > 0
+          ? { label: "profile.hasMissing", className: "bg-muted text-muted-foreground" }
+          : { label: "profile.allValid", className: "bg-emerald-100 text-emerald-700" };
+
+  const statusLine = (dt: string) => {
+    const d = docsByType.get(dt);
+    const needsExpiry = docTypeNeedsExpiry(dt, d?.needs_expiry);
+    const { status, daysLeft } = needsExpiry
+      ? computeDocStatus(d?.expiry_date ?? null)
+      : { status: (d ? "ok" : "missing") as DocStatus, daysLeft: null };
+    return (
+      <div className="flex items-center justify-between gap-2 py-1 text-sm">
+        <span className="text-muted-foreground">{t("documents.expiryDateLabel")}</span>
+        <span className="flex items-center gap-2">
+          {d?.expiry_date && <span className="font-semibold">{formatDate(d.expiry_date)}</span>}
+          <StatusBadge status={status} daysLeft={daysLeft} t={t} />
+        </span>
+      </div>
+    );
+  };
+
+  const slotProps = {
+    riderId: rider.id,
+    allCardDocs,
+    canWrite,
+    t,
+    onUpload,
+    onUpdateExpiry,
+    onUpdateNote,
+    onDelete,
+    onView,
+    onDownload,
+  };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button size="sm" variant="outline" className="w-full">
-          <FileText className="ms-1.5 h-4 w-4" />
-          {t("documents.manageButton")}
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
-        <DialogHeader>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[95vh] w-[96vw] max-w-6xl gap-0 overflow-y-auto bg-muted/40 p-0 sm:rounded-2xl">
+        <DialogHeader className="sr-only">
           <DialogTitle>
             {rider.rider_name || rider.iqama_number || rider.id_number || "—"}
           </DialogTitle>
           <DialogDescription>{t("documents.dialogDesc")}</DialogDescription>
         </DialogHeader>
-        <div className="space-y-3">
-          <RiderDetailsSection rider={rider} t={t} />
-          {DOCUMENTS_PAGE_DOC_TYPES.map((dt) => (
-            <DocumentSlot
-              key={dt}
-              docType={dt}
-              title={t(docTypeKey(dt))}
-              doc={docsByType.get(dt)}
-              allCardDocs={allCardDocs}
-              linkedCardNumber={docsByType.get("operating_card")?.card_number ?? null}
-              saving={savingDocType === dt}
-              canWrite={canWrite}
-              t={t}
-              onUpload={onUpload}
-              onUpdateExpiry={onUpdateExpiry}
-              onDelete={onDelete}
-              onView={onView}
-              onDownload={onDownload}
-            />
-          ))}
-
-          {customDocs.length > 0 && (
-            <div className="space-y-3 border-t pt-3">
-              <div className="text-xs font-medium text-muted-foreground">
-                {t("documents.customSectionTitle")}
+        <div className="space-y-4 p-4 sm:p-6">
+          {/* Header: photo, name, status, identifiers, document stats */}
+          <div className="flex flex-col gap-5 rounded-2xl border bg-card p-5 shadow-sm md:flex-row md:items-center">
+            <div className="flex items-center gap-4">
+              {rider.photo_url ? (
+                <RiderPhoto
+                  riderId={rider.id}
+                  src={rider.photo_url}
+                  alt={rider.rider_name ?? ""}
+                  rotation={rider.photo_rotation}
+                  canRotate={canRotatePhotos}
+                  className="h-28 w-28 shrink-0 rounded-2xl border border-border object-cover"
+                />
+              ) : (
+                <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
+                  <Users className="h-10 w-10" />
+                </div>
+              )}
+              <div className="min-w-0 space-y-1.5">
+                <div className="text-xl font-bold sm:text-2xl">{rider.rider_name || "—"}</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                      rider.is_blocked
+                        ? "bg-red-100 text-red-700"
+                        : "bg-emerald-100 text-emerald-700"
+                    }`}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                    {t(rider.is_blocked ? "profile.blocked" : "profile.active")}
+                  </span>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${overall.className}`}
+                  >
+                    {t(overall.label)}
+                  </span>
+                </div>
+                <div className="space-y-0.5 text-sm text-muted-foreground">
+                  {rider.iqama_number && (
+                    <div>
+                      {t("admin.tableIqama")}:{" "}
+                      <span className="font-mono font-semibold text-foreground" dir="ltr">
+                        {rider.iqama_number}
+                      </span>
+                    </div>
+                  )}
+                  {rider.id_number && (
+                    <div>
+                      {t("admin.tableIdNumber")}:{" "}
+                      <span className="font-mono font-semibold text-foreground" dir="ltr">
+                        {rider.id_number}
+                      </span>
+                    </div>
+                  )}
+                  {rider.area && (
+                    <div>
+                      {t("admin.riderAreaLabel")}:{" "}
+                      <span className="font-semibold text-foreground">{rider.area}</span>
+                    </div>
+                  )}
+                </div>
               </div>
+            </div>
+            <div className="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-4 md:ms-auto md:max-w-lg">
+              {(
+                [
+                  ["ok", "profile.statValid", CheckCircle2, "text-emerald-600"],
+                  ["warning", "profile.statExpiring", AlertTriangle, "text-amber-600"],
+                  ["expired", "profile.statExpired", XCircle, "text-red-600"],
+                  ["missing", "profile.statMissing", Clock, "text-muted-foreground"],
+                ] as const
+              ).map(([key, label, Icon, color]) => (
+                <div key={key} className="rounded-xl border bg-muted/30 p-3 text-center">
+                  <Icon className={`mx-auto h-5 w-5 ${color}`} />
+                  <div className="mt-1 text-2xl font-bold">{counts[key]}</div>
+                  <div className="text-xs text-muted-foreground">{t(label)}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Key documents */}
+          <div className="grid gap-4 md:grid-cols-3">
+            <ProfileCard icon={IdCard} title={t("profile.idCard")}>
+              <DocThumb
+                riderId={rider.id}
+                doc={docsByType.get("iqama_photo")}
+                docType="iqama_photo"
+                onView={onView}
+                className="mb-3 h-36 w-full"
+              />
+              <InfoLine label={t("admin.tableIqama")} value={rider.iqama_number || "—"} mono />
+              {statusLine("iqama_photo")}
+            </ProfileCard>
+
+            <ProfileCard icon={CarFront} title={t("profile.plate")}>
+              <div className="flex h-36 items-center justify-center">
+                {plate ? (
+                  <PlateView plate={plate} />
+                ) : (
+                  <p className="text-sm text-muted-foreground">{t("profile.noPlate")}</p>
+                )}
+              </div>
+              <InfoLine
+                label={t("documents.cardNumberLabel")}
+                value={operatingCard?.card_number || "—"}
+                mono
+              />
+              {statusLine("operating_card")}
+            </ProfileCard>
+
+            <ProfileCard icon={FileText} title={t("documents.type.driving_license")}>
+              <DocThumb
+                riderId={rider.id}
+                doc={docsByType.get("driving_license")}
+                docType="driving_license"
+                onView={onView}
+                className="mb-3 h-36 w-full"
+              />
+              {statusLine("driving_license")}
+            </ProfileCard>
+          </div>
+
+          {/* Car and any other details kept on the rider */}
+          <div className="grid gap-4 md:grid-cols-2">
+            <ProfileCard icon={CarFront} title={t("profile.car")}>
+              {plate && <InfoLine label={t("documents.plateNumberLabel")} value={plate} mono />}
+              {carFields.map(([k, v]) => (
+                <InfoLine key={k} label={k} value={v} />
+              ))}
+              {!plate && carFields.length === 0 && (
+                <p className="text-sm text-muted-foreground">{t("profile.noCar")}</p>
+              )}
+            </ProfileCard>
+            <ProfileCard icon={ClipboardList} title={t("admin.riderExtraLabel")}>
+              {otherFields.length > 0 ? (
+                otherFields.map(([k, v]) => <InfoLine key={k} label={k} value={v} />)
+              ) : (
+                <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                  {t("profile.noExtra")}
+                </p>
+              )}
+            </ProfileCard>
+          </div>
+
+          {/* Every document — upload, renew, view, download */}
+          <div className="rounded-2xl border bg-card p-4 shadow-sm">
+            <div className="mb-3 flex items-center gap-2 font-semibold">
+              <FileText className="h-5 w-5 text-primary" />
+              {t("profile.allDocs")}
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 min-[480px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {DOCUMENTS_PAGE_DOC_TYPES.map((dt) => (
+                <DocumentSlot
+                  key={dt}
+                  docType={dt}
+                  title={t(docTypeKey(dt))}
+                  doc={docsByType.get(dt)}
+                  linkedCardNumber={docsByType.get("operating_card")?.card_number ?? null}
+                  saving={savingDocType === dt}
+                  {...slotProps}
+                />
+              ))}
               {customDocs.map((d) => (
                 <DocumentSlot
                   key={d.doc_type}
                   docType={d.doc_type}
                   title={d.label || d.doc_type}
                   doc={d}
-                  allCardDocs={allCardDocs}
                   linkedCardNumber={null}
                   saving={savingDocType === d.doc_type}
-                  canWrite={canWrite}
-                  t={t}
-                  onUpload={onUpload}
-                  onUpdateExpiry={onUpdateExpiry}
-                  onDelete={onDelete}
-                  onView={onView}
-                  onDownload={onDownload}
+                  {...slotProps}
                 />
               ))}
             </div>
-          )}
-
-          {canWrite && (
-            <AddCustomDocument saving={savingDocType === "new-custom"} t={t} onUpload={onUpload} />
-          )}
+            {canWrite && (
+              <div className="mt-3">
+                <AddCustomDocument
+                  saving={savingDocType === "new-custom"}
+                  t={t}
+                  onUpload={onUpload}
+                />
+              </div>
+            )}
+          </div>
         </div>
       </DialogContent>
     </Dialog>
@@ -896,6 +1309,7 @@ function AdminDocuments() {
   const isAdminFn = useServerFn(checkIsAdmin);
   const uploadDocFn = useServerFn(uploadRiderDocument);
   const updateExpiryFn = useServerFn(updateRiderDocumentExpiry);
+  const updateNoteFn = useServerFn(updateRiderDocumentNote);
   const deleteDocFn = useServerFn(deleteRiderDocument);
   const downloadUrlFn = useServerFn(getRiderDocumentDownloadUrl);
 
@@ -946,16 +1360,27 @@ function AdminDocuments() {
       // regardless of how large it grows.
       const pageSize = 1000;
       const rows: DocRow[] = [];
+      const baseCols =
+        "id, rider_id, doc_type, storage_path, file_name, card_number, plate_number, label, expiry_date, uploaded_at, needs_expiry, last_updated_by";
+      // `note` comes from a later migration — fall back to the old column
+      // list until it has been run.
+      let cols = `${baseCols}, note`;
       for (let from = 0; ; from += pageSize) {
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from("rider_documents")
-          .select(
-            "id, rider_id, doc_type, storage_path, file_name, card_number, plate_number, label, expiry_date, uploaded_at, needs_expiry, last_updated_by",
-          )
+          .select(cols)
           .order("id", { ascending: true })
           .range(from, from + pageSize - 1);
+        if (error && cols !== baseCols && /\bnote\b/.test(error.message)) {
+          cols = baseCols;
+          ({ data, error } = await supabase
+            .from("rider_documents")
+            .select(cols)
+            .order("id", { ascending: true })
+            .range(from, from + pageSize - 1));
+        }
         if (error) throw error;
-        rows.push(...((data ?? []) as DocRow[]));
+        rows.push(...((data ?? []) as unknown as DocRow[]));
         if (!data || data.length < pageSize) break;
       }
       return rows;
@@ -1035,6 +1460,16 @@ function AdminDocuments() {
   const clearFocusRider = () => {
     if (focusRiderId) navigate({ search: {}, replace: true });
   };
+  // The rider whose profile is open — one shared instance for the page
+  // instead of one dialog per rider.
+  const [openRiderId, setOpenRiderId] = useState<string | null>(null);
+  useEffect(() => {
+    if (focusRiderId && ridersQuery.data?.some((x) => x.id === focusRiderId))
+      setOpenRiderId(focusRiderId);
+  }, [focusRiderId, ridersQuery.data]);
+  const openRider = openRiderId
+    ? (ridersQuery.data?.find((x) => x.id === openRiderId) ?? null)
+    : null;
   const [statusFilter, setStatusFilter] = useState<"all" | DocStatus>("all");
   // Only meaningful when statusFilter === "missing" — narrows "has
   // something missing" down to "is specifically missing THIS type"
@@ -1093,6 +1528,7 @@ function AdminDocuments() {
     label?: string | null,
     plateNumber?: string | null,
     needsExpiry?: boolean | null,
+    note?: string | null,
   ) => {
     setSavingRiderId(riderId);
     setSavingDocType(docType.startsWith("custom:") ? "new-custom" : docType);
@@ -1117,6 +1553,7 @@ function AdminDocuments() {
           label: label ?? null,
           plateNumber: plateNumber ?? null,
           needsExpiry: needsExpiry ?? null,
+          ...(note !== undefined ? { note } : {}),
         },
       });
       toast.success(t("documents.toastUploadSuccess"));
@@ -1156,6 +1593,23 @@ function AdminDocuments() {
       return true;
     } catch (err) {
       toast.error(errText(err, t("documents.toastExpiryUpdateFailed")));
+      return false;
+    } finally {
+      setSavingRiderId(null);
+      setSavingDocType(null);
+    }
+  };
+
+  const handleUpdateNote = async (riderId: string, docType: string, note: string | null) => {
+    setSavingRiderId(riderId);
+    setSavingDocType(docType);
+    try {
+      await updateNoteFn({ data: { riderId, docType, note } });
+      toast.success(t("documents.noteSaved"));
+      queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
+      return true;
+    } catch (err) {
+      toast.error(errText(err, t("documents.noteSaveFailed")));
       return false;
     } finally {
       setSavingRiderId(null);
@@ -1331,18 +1785,24 @@ function AdminDocuments() {
                             missing: 0,
                           };
                           return (
-                            <TableRow key={r.id}>
+                            <TableRow
+                              key={r.id}
+                              className="cursor-pointer"
+                              onClick={() => setOpenRiderId(r.id)}
+                            >
                               <TableCell>
                                 <div className="flex items-center gap-2.5">
                                   {r.photo_url ? (
-                                    <RiderPhoto
-                                      riderId={r.id}
-                                      src={r.photo_url}
-                                      alt={r.rider_name ?? ""}
-                                      rotation={r.photo_rotation}
-                                      canRotate={canRotatePhotos}
-                                      className="h-9 w-9 shrink-0 rounded-full border border-border"
-                                    />
+                                    <span onClick={(e) => e.stopPropagation()}>
+                                      <RiderPhoto
+                                        riderId={r.id}
+                                        src={r.photo_url}
+                                        alt={r.rider_name ?? ""}
+                                        rotation={r.photo_rotation}
+                                        canRotate={canRotatePhotos}
+                                        className="h-9 w-9 shrink-0 rounded-full border border-border"
+                                      />
+                                    </span>
                                   ) : (
                                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
                                       <Users className="h-4 w-4" />
@@ -1390,48 +1850,18 @@ function AdminDocuments() {
                                 </div>
                               </TableCell>
                               <TableCell className="text-end">
-                                <RiderDocumentsDialog
-                                  rider={r}
-                                  defaultOpen={r.id === focusRiderId}
-                                  onClose={clearFocusRider}
-                                  docs={docsByRider.get(r.id) ?? []}
-                                  allCardDocs={allCardDocs}
-                                  savingDocType={savingRiderId === r.id ? savingDocType : null}
-                                  canWrite={canWrite}
-                                  t={t}
-                                  onUpload={(
-                                    docType,
-                                    file,
-                                    expiryDate,
-                                    cardNumber,
-                                    label,
-                                    plateNumber,
-                                    needsExpiry,
-                                  ) =>
-                                    handleUpload(
-                                      r.id,
-                                      docType,
-                                      file,
-                                      expiryDate,
-                                      cardNumber,
-                                      label,
-                                      plateNumber,
-                                      needsExpiry,
-                                    )
-                                  }
-                                  onUpdateExpiry={(docType, expiryDate, cardNumber, plateNumber) =>
-                                    handleUpdateExpiry(
-                                      r.id,
-                                      docType,
-                                      expiryDate,
-                                      cardNumber,
-                                      plateNumber,
-                                    )
-                                  }
-                                  onDelete={(docType) => handleDelete(r.id, docType)}
-                                  onView={(docType) => handleView(r.id, docType)}
-                                  onDownload={(docType) => handleDownload(r.id, docType)}
-                                />
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="w-full"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenRiderId(r.id);
+                                  }}
+                                >
+                                  <FileText className="ms-1.5 h-4 w-4" />
+                                  {t("profile.openButton")}
+                                </Button>
                               </TableCell>
                             </TableRow>
                           );
@@ -1452,18 +1882,26 @@ function AdminDocuments() {
                     return (
                       <div
                         key={r.id}
-                        className="animate-in fade-in flex flex-col items-center rounded-xl border bg-card p-5 text-center duration-300 fill-mode-[backwards]"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setOpenRiderId(r.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") setOpenRiderId(r.id);
+                        }}
+                        className="animate-in fade-in flex cursor-pointer flex-col items-center rounded-xl border bg-card p-5 text-center transition-shadow duration-300 fill-mode-[backwards] hover:border-primary/40 hover:shadow-md"
                         style={{ animationDelay: `${Math.min(i * 30, 300)}ms` }}
                       >
                         {r.photo_url ? (
-                          <RiderPhoto
-                            riderId={r.id}
-                            src={r.photo_url}
-                            alt={r.rider_name ?? ""}
-                            rotation={r.photo_rotation}
-                            canRotate={canRotatePhotos}
-                            className="h-28 w-28 shrink-0 rounded-full border border-border"
-                          />
+                          <span onClick={(e) => e.stopPropagation()}>
+                            <RiderPhoto
+                              riderId={r.id}
+                              src={r.photo_url}
+                              alt={r.rider_name ?? ""}
+                              rotation={r.photo_rotation}
+                              canRotate={canRotatePhotos}
+                              className="h-28 w-28 shrink-0 rounded-full border border-border"
+                            />
+                          </span>
                         ) : (
                           <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
                             <Users className="h-10 w-10" />
@@ -1522,42 +1960,18 @@ function AdminDocuments() {
                         </div>
 
                         <div className="mt-4 w-full">
-                          <RiderDocumentsDialog
-                            rider={r}
-                            defaultOpen={r.id === focusRiderId}
-                            onClose={clearFocusRider}
-                            docs={docsByRider.get(r.id) ?? []}
-                            allCardDocs={allCardDocs}
-                            savingDocType={savingRiderId === r.id ? savingDocType : null}
-                            canWrite={canWrite}
-                            t={t}
-                            onUpload={(
-                              docType,
-                              file,
-                              expiryDate,
-                              cardNumber,
-                              label,
-                              plateNumber,
-                              needsExpiry,
-                            ) =>
-                              handleUpload(
-                                r.id,
-                                docType,
-                                file,
-                                expiryDate,
-                                cardNumber,
-                                label,
-                                plateNumber,
-                                needsExpiry,
-                              )
-                            }
-                            onUpdateExpiry={(docType, expiryDate, cardNumber, plateNumber) =>
-                              handleUpdateExpiry(r.id, docType, expiryDate, cardNumber, plateNumber)
-                            }
-                            onDelete={(docType) => handleDelete(r.id, docType)}
-                            onView={(docType) => handleView(r.id, docType)}
-                            onDownload={(docType) => handleDownload(r.id, docType)}
-                          />
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="w-full"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenRiderId(r.id);
+                            }}
+                          >
+                            <FileText className="ms-1.5 h-4 w-4" />
+                            {t("profile.openButton")}
+                          </Button>
                         </div>
                       </div>
                     );
@@ -1568,6 +1982,53 @@ function AdminDocuments() {
           )}
         </CardContent>
       </Card>
+      {openRider && (
+        <RiderProfileDialog
+          key={openRider.id}
+          rider={openRider}
+          open
+          onOpenChange={(v) => {
+            if (v) return;
+            setOpenRiderId(null);
+            clearFocusRider();
+          }}
+          docs={docsByRider.get(openRider.id) ?? []}
+          allCardDocs={allCardDocs}
+          savingDocType={savingRiderId === openRider.id ? savingDocType : null}
+          canWrite={canWrite}
+          canRotatePhotos={canRotatePhotos}
+          t={t}
+          onUpload={(
+            docType,
+            file,
+            expiryDate,
+            cardNumber,
+            label,
+            plateNumber,
+            needsExpiry,
+            note,
+          ) =>
+            handleUpload(
+              openRider.id,
+              docType,
+              file,
+              expiryDate,
+              cardNumber,
+              label,
+              plateNumber,
+              needsExpiry,
+              note,
+            )
+          }
+          onUpdateNote={(docType, note) => handleUpdateNote(openRider.id, docType, note)}
+          onUpdateExpiry={(docType, expiryDate, cardNumber, plateNumber) =>
+            handleUpdateExpiry(openRider.id, docType, expiryDate, cardNumber, plateNumber)
+          }
+          onDelete={(docType) => handleDelete(openRider.id, docType)}
+          onView={(docType) => handleView(openRider.id, docType)}
+          onDownload={(docType) => handleDownload(openRider.id, docType)}
+        />
+      )}
     </div>
   );
 }

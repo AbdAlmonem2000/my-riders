@@ -35,6 +35,10 @@ export function useAccountsPeriod() {
   const now = useMemo(() => new Date(), []);
   const [month, setMonthState] = useState(String(now.getMonth() + 1));
   const [year, setYearState] = useState(String(now.getFullYear()));
+  // False until the remembered month is read: pages wait for it instead of
+  // loading the current month first and then the remembered one (two full
+  // loads of the heaviest reads on every visit).
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     try {
@@ -46,6 +50,7 @@ export function useAccountsPeriod() {
     } catch {
       // Nothing stored / storage blocked — current month.
     }
+    setReady(true);
   }, []);
 
   const save = (m: string, y: string) => {
@@ -64,5 +69,5 @@ export function useAccountsPeriod() {
     setYearState(y);
     save(month, y);
   };
-  return { month, year, setMonth, setYear };
+  return { month, year, setMonth, setYear, ready };
 }

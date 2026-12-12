@@ -1165,7 +1165,9 @@ function RiderPage() {
                       name={m.company_name}
                       className="h-6 w-6"
                     />
-                    <span className="font-medium">{m.company_name}</span>
+                    <span className="line-clamp-2 text-start text-xs font-medium sm:text-sm">
+                      {m.company_name}
+                    </span>
                   </span>
                   <span className="text-xs text-muted-foreground">{m.rider_name || "—"}</span>
                 </button>
@@ -1212,11 +1214,13 @@ function RiderPage() {
                     <CompanyLogo
                       url={activeRider.company_logo_url}
                       name={activeRider.company_name}
-                      className="h-20 w-20 shrink-0"
+                      className="h-24 w-24 shrink-0"
                     />
                     <div className="min-w-0">
                       <div className="text-xs text-muted-foreground">{t("rider.companyLabel")}</div>
-                      <div className="truncate text-lg font-bold">{activeRider.company_name}</div>
+                      <div className="line-clamp-2 text-sm font-bold leading-snug sm:text-base">
+                        {activeRider.company_name}
+                      </div>
                     </div>
                   </CardContent>
                 </Card>

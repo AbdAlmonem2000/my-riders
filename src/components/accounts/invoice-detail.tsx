@@ -360,6 +360,36 @@ export function InvoiceDetail({
   // re-seeds from the freshly refetched data instead of showing stale cells.
   const [rowsVersion, setRowsVersion] = useState(0);
 
+  // Bulk column changes (add / fill / delete) are applied to the loaded
+  // invoice right away instead of re-reading the whole invoice — that read
+  // is what made them slow. The cache is only marked stale for the next visit.
+  type DetailData = Awaited<ReturnType<typeof getInvoiceDetail>>;
+  const patchDetail = (fn: (old: DetailData) => DetailData) => {
+    const old = queryClient.getQueryData<DetailData>(detailQueryKey);
+    if (!old) return queryClient.invalidateQueries({ queryKey: detailQueryKey });
+    queryClient.setQueryData<DetailData>(detailQueryKey, fn(old));
+    setRowsVersion((v) => v + 1);
+    return queryClient.invalidateQueries({ queryKey: detailQueryKey, refetchType: "none" });
+  };
+  // Same storage rule as the server's fillInvoiceColumn: a plain number is
+  // kept as a number, anything else as text; blank removes the value.
+  const setRowValues = (
+    rows: DetailData["rows"],
+    key: string,
+    value: string,
+    rowIds: Set<string> | null,
+  ): DetailData["rows"] => {
+    const n = numericCell(value);
+    const coerced = n !== null && String(n) === value ? n : value;
+    return rows.map((r) => {
+      if (rowIds && !rowIds.has(r.id)) return r;
+      const data = { ...r.data };
+      if (value === "") delete data[key];
+      else data[key] = coerced;
+      return { ...r, data };
+    });
+  };
+
   const handleUpload = async (file: File) => {
     setUploading(true);
     try {
@@ -520,6 +550,7 @@ export function InvoiceDetail({
     scope: FillScope;
   }) => {
     try {
+      const rowIds = input.scope === "selected" ? [...selectedRows] : null;
       await addColumnFn({
         data: {
           invoiceId,
@@ -527,12 +558,28 @@ export function InvoiceDetail({
           role: input.role,
           value: input.value || null,
           note: input.note || null,
-          rowIds: input.scope === "selected" ? [...selectedRows] : null,
+          rowIds,
         },
       });
       toast.success(t("invoices.toastColumnAdded"));
-      await queryClient.invalidateQueries({ queryKey: detailQueryKey });
-      setRowsVersion((v) => v + 1);
+      const value = (input.value ?? "").trim();
+      await patchDetail((old) => ({
+        ...old,
+        columns: [
+          ...old.columns,
+          {
+            columnName: input.columnName,
+            role: input.role,
+            displayOrder: old.columns.length,
+            isManual: true,
+            note: input.note?.trim() || null,
+            formula: null,
+          },
+        ],
+        rows: value
+          ? setRowValues(old.rows, input.columnName, value, rowIds ? new Set(rowIds) : null)
+          : old.rows,
+      }));
       invalidateSummary();
     } catch (err) {
       toast.error(errText(err, t("invoices.toastColumnAddFailed")));
@@ -580,10 +627,21 @@ export function InvoiceDetail({
   const handleDeleteColumn = async () => {
     if (!deletingColumn) return;
     try {
-      await deleteColumnFn({ data: { invoiceId, columnName: deletingColumn } });
+      const columnName = deletingColumn;
+      await deleteColumnFn({ data: { invoiceId, columnName } });
       toast.success(t("invoices.toastColumnDeleted"));
-      await queryClient.invalidateQueries({ queryKey: detailQueryKey });
-      setRowsVersion((v) => v + 1);
+      const overrideKey = formulaOverrideKey(columnName);
+      await patchDetail((old) => ({
+        ...old,
+        columns: old.columns.filter((c) => c.columnName !== columnName),
+        rows: old.rows.map((r) => {
+          if (!(columnName in r.data) && !(overrideKey in r.data)) return r;
+          const data = { ...r.data };
+          delete data[columnName];
+          delete data[overrideKey];
+          return { ...r, data };
+        }),
+      }));
       invalidateSummary();
     } catch (err) {
       toast.error(errText(err, t("invoices.toastColumnDeleteFailed")));
@@ -595,17 +653,24 @@ export function InvoiceDetail({
   const handleFillColumn = async (input: { value: string; scope: FillScope }) => {
     if (!fillColumn) return;
     try {
+      const columnName = fillColumn;
+      const rowIds = input.scope === "selected" ? [...selectedRows] : null;
       await fillColumnFn({
-        data: {
-          invoiceId,
-          columnName: fillColumn,
-          value: input.value,
-          rowIds: input.scope === "selected" ? [...selectedRows] : null,
-        },
+        data: { invoiceId, columnName, value: input.value, rowIds },
       });
       toast.success(t("invoices.toastColumnFilled"));
-      await queryClient.invalidateQueries({ queryKey: detailQueryKey });
-      setRowsVersion((v) => v + 1);
+      await patchDetail((old) => {
+        const isFormula = !!old.columns.find((c) => c.columnName === columnName)?.formula;
+        return {
+          ...old,
+          rows: setRowValues(
+            old.rows,
+            isFormula ? formulaOverrideKey(columnName) : columnName,
+            input.value.trim(),
+            rowIds ? new Set(rowIds) : null,
+          ),
+        };
+      });
       invalidateSummary();
     } catch (err) {
       toast.error(errText(err, t("invoices.toastColumnFillFailed")));

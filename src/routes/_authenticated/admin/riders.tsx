@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Ban,
@@ -510,6 +510,45 @@ function RiderFormDialog({
     }
     return [...set].sort((a, b) => a.localeCompare(b));
   }, [areasQuery.data]);
+  // Every "extra data" field already used on any rider (most used first),
+  // with the values each one has had — offered as one-click fields and as
+  // suggestions while typing, so the same field isn't spelled three ways.
+  const extrasQuery = useQuery({
+    queryKey: ["rider-form-extras"],
+    enabled: open,
+    queryFn: () =>
+      fetchAllRows<{ id: string; extra: unknown }>(({ from, to }) =>
+        supabase
+          .from("riders")
+          .select("id, extra")
+          .not("extra", "is", null)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+  });
+  const knownExtras = useMemo(() => {
+    const byKey = new Map<string, { count: number; values: Map<string, number> }>();
+    for (const r of extrasQuery.data ?? []) {
+      for (const [k, v] of Object.entries(riderExtra(r.extra))) {
+        const key = k.trim();
+        if (!key) continue;
+        const slot = byKey.get(key) ?? { count: 0, values: new Map<string, number>() };
+        slot.count += 1;
+        const val = String(v ?? "").trim();
+        if (val) slot.values.set(val, (slot.values.get(val) ?? 0) + 1);
+        byKey.set(key, slot);
+      }
+    }
+    const top = (m: Map<string, number>, n: number) =>
+      [...m]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, n)
+        .map(([x]) => x);
+    const keys = top(new Map([...byKey].map(([k, s]) => [k, s.count])), 200);
+    const values = new Map(keys.map((k) => [k, top(byKey.get(k)!.values, 50)]));
+    return { keys, values };
+  }, [extrasQuery.data]);
+  const extraListId = useId();
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const photoFileRef = useRef<HTMLInputElement>(null);
 
@@ -697,6 +736,39 @@ function RiderFormDialog({
                 <Plus className="h-3.5 w-3.5" />
               </Button>
             </div>
+            {(() => {
+              const used = new Set(extraRows.map((r) => r.key.trim()));
+              const unused = knownExtras.keys.filter((k) => !used.has(k));
+              if (unused.length === 0) return null;
+              return (
+                <div className="flex flex-wrap gap-1.5">
+                  {unused.slice(0, 30).map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className="inline-flex items-center gap-1 rounded-full border border-dashed px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-primary hover:text-foreground"
+                      onClick={() =>
+                        setExtraRows((rows) => {
+                          // Fill an empty row first instead of adding another.
+                          const blank = rows.findIndex((r) => !r.key.trim());
+                          if (blank >= 0)
+                            return rows.map((r, j) => (j === blank ? { ...r, key: k } : r));
+                          return [...rows, { key: k, value: "" }];
+                        })
+                      }
+                    >
+                      <Plus className="h-3 w-3" />
+                      {k}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
+            <datalist id={`${extraListId}-keys`}>
+              {knownExtras.keys.map((k) => (
+                <option key={k} value={k} />
+              ))}
+            </datalist>
             {extraRows.map((row, i) => (
               <div key={i} className="flex gap-2">
                 <Input
@@ -707,6 +779,7 @@ function RiderFormDialog({
                     )
                   }
                   placeholder={t("admin.riderExtraKeyPlaceholder")}
+                  list={`${extraListId}-keys`}
                   className="flex-1"
                 />
                 <Input
@@ -717,8 +790,20 @@ function RiderFormDialog({
                     )
                   }
                   placeholder={t("admin.riderExtraValuePlaceholder")}
+                  list={
+                    knownExtras.values.get(row.key.trim())?.length
+                      ? `${extraListId}-v${i}`
+                      : undefined
+                  }
                   className="flex-1"
                 />
+                {!!knownExtras.values.get(row.key.trim())?.length && (
+                  <datalist id={`${extraListId}-v${i}`}>
+                    {knownExtras.values.get(row.key.trim())!.map((v) => (
+                      <option key={v} value={v} />
+                    ))}
+                  </datalist>
+                )}
                 <Button
                   type="button"
                   size="sm"

@@ -16,7 +16,7 @@ export const Route = createFileRoute("/_authenticated/admin/salaries")({
 function AdminSalaries() {
   const { t, lang } = useLanguage();
   const { canEdit, companyId, viewOnly } = useAccountsAccess("salaries");
-  const { month, year, setMonth, setYear } = useAccountsPeriod();
+  const { month, year, setMonth, setYear, ready } = useAccountsPeriod();
   return (
     <div className="space-y-4">
       <AccountsPageHeader
@@ -33,7 +33,7 @@ function AdminSalaries() {
           lang={lang}
         />
       </AccountsPageHeader>
-      {companyId && year.length === 4 && (
+      {companyId && ready && year.length === 4 && (
         <MonthlySummaryView
           key={`${month}-${year}`}
           companyId={companyId}

@@ -1,6 +1,6 @@
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   ArrowRight,
@@ -59,6 +59,7 @@ import {
   getDeductionListDetail,
   createDeductionList,
   updateDeductionList,
+  type LeftoverTo,
   deleteDeductionList,
   uploadDeductionSheet,
   updateDeductionBalance,
@@ -114,6 +115,47 @@ function parsePercent(text: string): number | null | "invalid" {
   if (text.trim() === "") return null;
   const n = Number(text);
   return Number.isFinite(n) && n >= 0 && n <= 100 ? n : "invalid";
+}
+
+// Custom lists only: where what's left after a month's deduction goes —
+// stays on this list, or moves to "مديونيات سابقة" with the negative salary.
+function LeftoverChoice({
+  value,
+  onChange,
+  disabled,
+  t,
+}: {
+  value: LeftoverTo;
+  onChange: (v: LeftoverTo) => void;
+  disabled?: boolean;
+  t: (key: TranslationKey) => string;
+}) {
+  const group = useId();
+  return (
+    <div className="space-y-1.5">
+      <Label>{t("invoices.leftoverLabel")}</Label>
+      <div className="grid gap-1.5" role="radiogroup">
+        {(["same", "debt"] as const).map((v) => (
+          <label
+            key={v}
+            className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors ${
+              value === v ? "border-primary bg-primary/5" : "hover:bg-muted/50"
+            } ${disabled ? "cursor-not-allowed opacity-60" : ""}`}
+          >
+            <input
+              type="radio"
+              name={group}
+              className="accent-primary"
+              checked={value === v}
+              disabled={disabled}
+              onChange={() => onChange(v)}
+            />
+            {t(v === "same" ? "invoices.leftoverSame" : "invoices.leftoverDebt")}
+          </label>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 // Pick one rider already in the system (by name / Iqama / ID) and record a
@@ -330,6 +372,7 @@ function DeductionListView({
 
   const [name, setName] = useState<string | null>(null);
   const [percent, setPercent] = useState<string | null>(null);
+  const [leftover, setLeftover] = useState<LeftoverTo | null>(null);
   const [savingList, setSavingList] = useState(false);
   const [uploadMode, setUploadMode] = useState<"replace" | "add">("replace");
   const [uploading, setUploading] = useState(false);
@@ -351,16 +394,25 @@ function DeductionListView({
   const months = detailQuery.data?.months ?? [];
   const nameValue = name ?? list?.name ?? "";
   const percentValue = percent ?? (list?.percent == null ? "" : String(list.percent));
+  const leftoverValue: LeftoverTo = leftover ?? list?.leftoverTo ?? "same";
 
   const handleSaveList = async () => {
     const p = parsePercent(percentValue);
     if (p === "invalid") return toast.error(t("invoices.deductionPercentInvalid"));
     setSavingList(true);
     try {
-      await updateListFn({ data: { listId, name: nameValue.trim() || list!.name, percent: p } });
+      await updateListFn({
+        data: {
+          listId,
+          name: nameValue.trim() || list!.name,
+          percent: p,
+          leftoverTo: leftoverValue,
+        },
+      });
       toast.success(t("invoices.deductionListSaved"));
       setName(null);
       setPercent(null);
+      setLeftover(null);
       await refreshAll();
     } catch (err) {
       toast.error(errText(err, t("invoices.toastCellSaveFailed")));
@@ -592,6 +644,16 @@ function DeductionListView({
                   </Button>
                 )}
               </div>
+              {list?.kind === "custom" && (
+                <div className="max-w-md">
+                  <LeftoverChoice
+                    value={leftoverValue}
+                    onChange={setLeftover}
+                    disabled={!canEdit}
+                    t={t}
+                  />
+                </div>
+              )}
               {canEdit && (
                 <div className="space-y-1.5">
                   <Label>{t("invoices.deductionUploadLabel")}</Label>
@@ -952,6 +1014,7 @@ export function DeductionsTab({
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [percent, setPercent] = useState("");
+  const [leftoverTo, setLeftoverTo] = useState<LeftoverTo>("same");
   const [creating, setCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -990,9 +1053,10 @@ export function DeductionsTab({
     if (p === "invalid") return toast.error(t("invoices.deductionPercentInvalid"));
     setCreating(true);
     try {
-      const res = await createFn({ data: { name: name.trim(), percent: p } });
+      const res = await createFn({ data: { name: name.trim(), percent: p, leftoverTo } });
       setName("");
       setPercent("");
+      setLeftoverTo("same");
       setCreateOpen(false);
       queryClient.invalidateQueries({ queryKey: ["payroll-deduction-lists"] });
       setSelectedListId(res.id);
@@ -1068,6 +1132,11 @@ export function DeductionsTab({
                     {l.percent !== null && (
                       <span className="ms-1.5 text-xs text-muted-foreground">({l.percent}%)</span>
                     )}
+                    {l.leftoverTo === "debt" && (
+                      <Badge variant="outline" className="ms-1.5 text-[10px]">
+                        {t("invoices.leftoverDebtBadge")}
+                      </Badge>
+                    )}
                     {l.kind !== "custom" && (
                       <Badge variant="secondary" className="ms-1.5 gap-1 text-[10px]">
                         <Lock className="h-2.5 w-2.5" />
@@ -1140,6 +1209,7 @@ export function DeductionsTab({
                 {t("invoices.deductionPercentHint")}
               </p>
             </div>
+            <LeftoverChoice value={leftoverTo} onChange={setLeftoverTo} t={t} />
             <DialogFooter>
               <Button type="submit" disabled={creating}>
                 {creating ? (

@@ -14,12 +14,23 @@ export async function fetchAllRows<T>(
   }) => PromiseLike<{ data: T[] | null; error: any }>,
   pageSize = 1000,
 ): Promise<T[]> {
-  const rows: T[] = [];
-  for (let from = 0; ; from += pageSize) {
-    const { data, error } = await queryPage({ from, to: from + pageSize - 1 });
+  const page = async (n: number) => {
+    const { data, error } = await queryPage({ from: n * pageSize, to: (n + 1) * pageSize - 1 });
     if (error) throw new Error(error.message);
-    rows.push(...(data ?? []));
-    if (!data || data.length < pageSize) break;
+    return data ?? [];
+  };
+  // First page alone (most reads fit in it); past that, the next few pages
+  // are requested together instead of strictly one after another — a page
+  // past the end just comes back empty.
+  const first = await page(0);
+  const rows: T[] = [...first];
+  if (first.length < pageSize) return rows;
+  const PARALLEL = 4;
+  for (let next = 1; ; next += PARALLEL) {
+    const pages = await Promise.all(Array.from({ length: PARALLEL }, (_, i) => page(next + i)));
+    for (const p of pages) {
+      rows.push(...p);
+      if (p.length < pageSize) return rows;
+    }
   }
-  return rows;
 }

@@ -786,14 +786,14 @@ function AdminLayout() {
               <img
                 src={companyLogoUrl}
                 alt={companyName ?? ""}
-                className="h-10 w-10 shrink-0 rounded-xl border border-border bg-background object-contain p-1 sm:h-14 sm:w-14"
+                className="h-12 w-12 shrink-0 rounded-xl border border-border bg-background object-contain p-1 sm:h-16 sm:w-16"
               />
             ) : (
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary sm:h-14 sm:w-14">
-                <Building2 className="h-5 w-5 sm:h-7 sm:w-7" />
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary sm:h-16 sm:w-16">
+                <Building2 className="h-6 w-6 sm:h-8 sm:w-8" />
               </div>
             )}
-            <h1 className="min-w-0 truncate text-base font-semibold sm:text-lg">
+            <h1 className="line-clamp-2 min-w-0 text-xs font-semibold leading-snug sm:text-sm md:text-base">
               {companyName ?? t("admin.headerTitle")}
             </h1>
           </div>

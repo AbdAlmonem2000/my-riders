@@ -61,14 +61,14 @@ function AdminInvoices() {
   const deleteInvoiceFn = useServerFn(deleteInvoice);
 
   const { canEdit, companyId, viewOnly } = useAccountsAccess("invoices");
-  const { month, year, setMonth, setYear } = useAccountsPeriod();
+  const { month, year, setMonth, setYear, ready: periodReady } = useAccountsPeriod();
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
 
   const invoicesQueryKey = ["payroll-invoices", month, year];
   const invoicesQuery = useQuery({
     queryKey: invoicesQueryKey,
     queryFn: () => listInvoices(supabase, companyId as string, Number(month), Number(year)),
-    enabled: !!companyId,
+    enabled: !!companyId && periodReady,
   });
 
   const [createOpen, setCreateOpen] = useState(false);

@@ -22,10 +22,18 @@ import { resolveAccountsCompany } from "@/lib/payroll-invoices.functions";
 //                   typed by hand there;
 //   - 'carryover' — only on the debt list: that month's salary came out
 //                   negative, so the shortfall is added to what's owed.
-// What's still owed = balance + every carryover − every deduct, so it
-// carries over month to month on its own.
+//   - 'transfer'  — only on a custom list whose leftover goes to the debt
+//                   list: what wasn't deducted that month, moved to
+//                   "مديونيات سابقة" (lowers what's owed here);
+//   - 'waive'     — only on a custom list: the admin removed it from the
+//                   rider in that month's salaries — dropped, never carried.
+// What's still owed = balance + every carryover − every deduct/transfer/
+// waive, so it carries over month to month on its own.
 
 export type DeductionListKind = "advance" | "debt" | "custom";
+// Where a custom list's leftover (owed but not deducted in a month) goes.
+export type LeftoverTo = "same" | "debt";
+type EntryKind = "deduct" | "carryover" | "transfer" | "waive";
 
 export const FIXED_LIST_NAMES: Record<"advance" | "debt", string> = {
   advance: "سلف",
@@ -70,8 +78,10 @@ type DbEntry = {
   year: number;
   amount: number;
   is_manual: boolean;
-  kind: "deduct" | "carryover";
+  kind: EntryKind;
 };
+// Entries that clear what's owed without being taken from the salary.
+const isCleared = (e: DbEntry) => e.kind === "transfer" || e.kind === "waive";
 
 // How one entry moves what's owed: a deduct lowers it, a carryover raises it.
 const owedEffect = (e: DbEntry) => (e.kind === "carryover" ? 1 : -1) * (toNum(e.amount) ?? 0);
@@ -114,6 +124,9 @@ async function fetchEntries(
 }
 
 const kindOf = (k: unknown): DeductionListKind => (k === "advance" || k === "debt" ? k : "custom");
+// Only custom lists can send their leftover to the debt list.
+const leftoverOf = (l: { kind: unknown; leftover_to?: unknown }): LeftoverTo =>
+  kindOf(l.kind) === "custom" && l.leftover_to === "debt" ? "debt" : "same";
 
 // ------------------------------------------------------------
 // Reads (client-side, under RLS)
@@ -122,26 +135,39 @@ export interface DeductionListSummary {
   id: string;
   name: string;
   kind: DeductionListKind;
+  leftoverTo: LeftoverTo;
   percent: number | null;
   riderCount: number;
   totalBalance: number;
   totalCarried: number;
   totalDeducted: number;
+  // Moved to the debt list or dropped — no longer owed here, never taken
+  // from a salary.
+  totalCleared: number;
   remaining: number;
 }
 
-type DbList = { id: string; name: string; percent: unknown; kind: unknown };
+type DbList = { id: string; name: string; percent: unknown; kind: unknown; leftover_to?: unknown };
+
+// A database that hasn't run the leftover migration yet has no
+// leftover_to column — read without it then (every list keeps its
+// leftover on itself, as before).
+const isMissingColumn = (err: { message?: string } | null) =>
+  !!err?.message && /leftover_to/.test(err.message);
 
 async function fetchLists(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   supabase: any,
   companyId: string,
 ): Promise<DbList[]> {
-  const { data, error } = await supabase
-    .from("payroll_deduction_lists")
-    .select("id, name, percent, kind")
-    .eq("company_id", companyId)
-    .order("created_at", { ascending: true });
+  const read = (cols: string) =>
+    supabase
+      .from("payroll_deduction_lists")
+      .select(cols)
+      .eq("company_id", companyId)
+      .order("created_at", { ascending: true });
+  let { data, error } = await read("id, name, percent, kind, leftover_to");
+  if (isMissingColumn(error)) ({ data, error } = await read("id, name, percent, kind"));
   if (error) throw new Error(error.message);
   return (data ?? []) as DbList[];
 }
@@ -153,26 +179,39 @@ function summarizeLists(
   rows: DbRow[],
   entries: DbEntry[],
 ): DeductionListSummary[] {
+  // Grouped once instead of filtering every row/entry per list.
+  const rowsBy = new Map<string, DbRow[]>();
+  for (const r of rows)
+    if (r.list_id) (rowsBy.get(r.list_id) ?? rowsBy.set(r.list_id, []).get(r.list_id)!).push(r);
+  const entriesBy = new Map<string, DbEntry[]>();
+  for (const e of entries)
+    if (e.list_id)
+      (entriesBy.get(e.list_id) ?? entriesBy.set(e.list_id, []).get(e.list_id)!).push(e);
   const out = lists.map((l) => {
-    const lr = rows.filter((r) => r.list_id === l.id);
-    const le = entries.filter((e) => e.list_id === l.id);
+    const lr = rowsBy.get(l.id) ?? [];
+    const le = entriesBy.get(l.id) ?? [];
     const totalBalance = lr.reduce((s, r) => s + (toNum(r.balance) ?? 0), 0);
-    const totalCarried = le
-      .filter((e) => e.kind === "carryover")
-      .reduce((s, e) => s + (toNum(e.amount) ?? 0), 0);
-    const totalDeducted = le
-      .filter((e) => e.kind === "deduct")
-      .reduce((s, e) => s + (toNum(e.amount) ?? 0), 0);
+    let totalCarried = 0;
+    let totalDeducted = 0;
+    let totalCleared = 0;
+    for (const e of le) {
+      const n = toNum(e.amount) ?? 0;
+      if (e.kind === "carryover") totalCarried += n;
+      else if (e.kind === "deduct") totalDeducted += n;
+      else totalCleared += n;
+    }
     return {
       id: l.id,
       name: l.name,
       kind: kindOf(l.kind),
+      leftoverTo: leftoverOf(l),
       percent: toNum(l.percent),
       riderCount: lr.length,
       totalBalance,
       totalCarried,
       totalDeducted,
-      remaining: round2(totalBalance + totalCarried - totalDeducted),
+      totalCleared,
+      remaining: round2(totalBalance + totalCarried - totalDeducted - totalCleared),
     };
   });
   // Built-in lists first (advances, then debts), then custom ones.
@@ -203,10 +242,13 @@ export interface DeductionRowDetail {
   balance: number;
   carried: number;
   deducted: number;
+  // Moved to the debt list or dropped (custom lists) — see 'transfer'/'waive'.
+  cleared: number;
   remaining: number;
   // Per month "YYYY-MM": amount deducted, and (debt list) amount carried in.
   byMonth: Record<string, number>;
   carriedByMonth: Record<string, number>;
+  clearedByMonth: Record<string, number>;
   note: string | null;
 }
 
@@ -246,17 +288,25 @@ export async function getDeductionListDetail(
   supabase: any,
   listId: string,
 ): Promise<{
-  list: { id: string; name: string; percent: number | null; kind: DeductionListKind };
+  list: {
+    id: string;
+    name: string;
+    percent: number | null;
+    kind: DeductionListKind;
+    leftoverTo: LeftoverTo;
+  };
   // Every month with any deduction or carryover in this list, oldest first.
   months: DeductionPeriod[];
   rows: DeductionRowDetail[];
 }> {
+  const readList = async () => {
+    const q = (cols: string) =>
+      supabase.from("payroll_deduction_lists").select(cols).eq("id", listId).maybeSingle();
+    const first = await q("id, name, percent, kind, leftover_to");
+    return isMissingColumn(first.error) ? q("id, name, percent, kind") : first;
+  };
   const [{ data: list }, rows, entries, notes] = await Promise.all([
-    supabase
-      .from("payroll_deduction_lists")
-      .select("id, name, percent, kind")
-      .eq("id", listId)
-      .maybeSingle(),
+    readList(),
     fetchRows(supabase, { listId }, true),
     fetchEntries(supabase, { listId }),
     fetchRowNotes(supabase, listId),
@@ -266,10 +316,11 @@ export async function getDeductionListDetail(
   const periods = new Map<string, DeductionPeriod>();
   const deductBy = new Map<string, Record<string, number>>();
   const carryBy = new Map<string, Record<string, number>>();
+  const clearBy = new Map<string, Record<string, number>>();
   for (const e of entries) {
     const key = periodKey(e.year, e.month);
     periods.set(key, { key, month: e.month, year: e.year });
-    const target = e.kind === "carryover" ? carryBy : deductBy;
+    const target = e.kind === "carryover" ? carryBy : isCleared(e) ? clearBy : deductBy;
     const m = target.get(e.row_id) ?? {};
     m[key] = (m[key] ?? 0) + (toNum(e.amount) ?? 0);
     target.set(e.row_id, m);
@@ -280,14 +331,17 @@ export async function getDeductionListDetail(
       name: list.name,
       percent: toNum(list.percent),
       kind: kindOf(list.kind),
+      leftoverTo: leftoverOf(list),
     },
     months: [...periods.values()].sort((a, b) => a.key.localeCompare(b.key)),
     rows: rows.map((r) => {
       const balance = toNum(r.balance) ?? 0;
       const byMonth = deductBy.get(r.id) ?? {};
       const carriedByMonth = carryBy.get(r.id) ?? {};
+      const clearedByMonth = clearBy.get(r.id) ?? {};
       const deducted = Object.values(byMonth).reduce((s, n) => s + n, 0);
       const carried = Object.values(carriedByMonth).reduce((s, n) => s + n, 0);
+      const cleared = Object.values(clearedByMonth).reduce((s, n) => s + n, 0);
       return {
         id: r.id,
         riderId: r.rider_id,
@@ -299,9 +353,11 @@ export async function getDeductionListDetail(
         balance,
         carried,
         deducted,
-        remaining: round2(balance + carried - deducted),
+        cleared,
+        remaining: round2(balance + carried - deducted - cleared),
         byMonth,
         carriedByMonth,
+        clearedByMonth,
         note: notes.get(r.id) ?? null,
       };
     }),
@@ -317,6 +373,10 @@ export interface MonthDeductionCell {
   // Still owed BEFORE this month (balance + carryovers − deductions of
   // every other month).
   remainingBefore: number;
+  // This month: dropped by the admin ('waive'), and moved to the debt list
+  // ('transfer').
+  waived: number;
+  transferred: number;
 }
 
 export interface MonthDeductions {
@@ -325,6 +385,7 @@ export interface MonthDeductions {
     id: string;
     name: string;
     kind: DeductionListKind;
+    leftoverTo: LeftoverTo;
     defaultPercent: number | null;
     applied: boolean;
     percent: number | null;
@@ -365,10 +426,14 @@ export async function getMonthDeductions(
   const rowById = new Map(rows.map((r) => [r.id, r]));
   const otherMonths = new Map<string, number>(); // row → owed effect
   const thisMonth = new Map<string, DbEntry>(); // row → this month's deduct
+  const waivedThisMonth = new Map<string, number>();
+  const transferredThisMonth = new Map<string, number>();
   const carryovers: Record<string, number> = {};
   for (const e of entries) {
     if (e.month === month && e.year === year) {
       if (e.kind === "deduct") thisMonth.set(e.row_id, e);
+      else if (e.kind === "waive") waivedThisMonth.set(e.row_id, toNum(e.amount) ?? 0);
+      else if (e.kind === "transfer") transferredThisMonth.set(e.row_id, toNum(e.amount) ?? 0);
       else {
         const r = rowById.get(e.row_id);
         if (r) {
@@ -393,6 +458,8 @@ export async function getMonthDeductions(
       isManual: entry?.is_manual ?? false,
       balance,
       remainingBefore: round2(balance + (otherMonths.get(r.id) ?? 0)),
+      waived: waivedThisMonth.get(r.id) ?? 0,
+      transferred: transferredThisMonth.get(r.id) ?? 0,
     };
   }
 
@@ -402,6 +469,7 @@ export async function getMonthDeductions(
         id: l.id,
         name: l.name,
         kind: kindOf(l.kind),
+        leftoverTo: leftoverOf(l),
         defaultPercent: toNum(l.percent),
         applied: appliedPercent.has(l.id),
         percent: appliedPercent.get(l.id) ?? null,
@@ -486,6 +554,7 @@ export async function getDeductionsReport(
     const byMonth: Record<string, { deducted: number; carried: number }> = {};
     let carried = 0;
     let deducted = 0;
+    let cleared = 0;
     for (const e of entriesByRow.get(r.id) ?? []) {
       const pk = periodKey(e.year, e.month);
       const slot = (byMonth[pk] ??= { deducted: 0, carried: 0 });
@@ -493,12 +562,14 @@ export async function getDeductionsReport(
       if (e.kind === "carryover") {
         slot.carried += n;
         carried += n;
+      } else if (isCleared(e)) {
+        cleared += n;
       } else {
         slot.deducted += n;
         deducted += n;
       }
     }
-    const remaining = round2(balance + carried - deducted);
+    const remaining = round2(balance + carried - deducted - cleared);
     out.perList[r.list_id] = { balance, carried, deducted, remaining, byMonth };
     out.totalDeducted = round2(out.totalDeducted + deducted);
     out.totalRemaining = round2(out.totalRemaining + remaining);
@@ -514,6 +585,9 @@ export async function getDeductionsReport(
 // Mutations
 // ------------------------------------------------------------
 const PercentSchema = z.number().min(0).max(100).nullable();
+const LeftoverSchema = z.enum(["same", "debt"]).default("same");
+const NEEDS_MIGRATION =
+  "ترحيل المتبقي للمديونيات محتاج تحديث قاعدة البيانات الأول (migration 20261212030000)";
 const PeriodSchema = {
   month: z.number().int().min(1).max(12),
   year: z.number().int().min(2000).max(2100),
@@ -590,22 +664,35 @@ export const ensureFixedDeductionLists = createServerFn({ method: "POST" })
 export const createDeductionList = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) =>
-    z.object({ name: z.string().trim().min(1).max(200), percent: PercentSchema }).parse(d),
+    z
+      .object({
+        name: z.string().trim().min(1).max(200),
+        percent: PercentSchema,
+        leftoverTo: LeftoverSchema,
+      })
+      .parse(d),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveAccountsCompany(supabase, userId, "deductions", true);
-    const { data: created, error } = await supabase
-      .from("payroll_deduction_lists")
-      .insert({
-        company_id: companyId,
-        name: data.name,
-        percent: data.percent,
-        kind: "custom",
-        created_by: userId,
-      })
-      .select("id")
-      .single();
+    const insert = (withLeftover: boolean) =>
+      supabase
+        .from("payroll_deduction_lists")
+        .insert({
+          company_id: companyId,
+          name: data.name,
+          percent: data.percent,
+          kind: "custom",
+          created_by: userId,
+          ...(withLeftover ? { leftover_to: data.leftoverTo } : {}),
+        })
+        .select("id")
+        .single();
+    let { data: created, error } = await insert(true);
+    if (isMissingColumn(error)) {
+      if (data.leftoverTo === "debt") throw new Error(NEEDS_MIGRATION);
+      ({ data: created, error } = await insert(false));
+    }
     if (error || !created) throw new Error(error?.message ?? "فشل إنشاء الخصم");
     return { id: created.id as string };
   });
@@ -618,18 +705,32 @@ export const updateDeductionList = createServerFn({ method: "POST" })
         listId: z.string().uuid(),
         name: z.string().trim().min(1).max(200),
         percent: PercentSchema,
+        leftoverTo: LeftoverSchema,
       })
       .parse(d),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveAccountsCompany(supabase, userId, "deductions", true);
-    const { data: updated, error } = await supabase
-      .from("payroll_deduction_lists")
-      .update({ name: data.name, percent: data.percent })
-      .eq("id", data.listId)
-      .eq("company_id", companyId)
-      .select("id");
+    const list = await requireOwnList(supabase, companyId, data.listId);
+    // Only custom lists have a leftover choice.
+    const leftover = list.kind === "custom" ? data.leftoverTo : "same";
+    const update = (withLeftover: boolean) =>
+      supabase
+        .from("payroll_deduction_lists")
+        .update({
+          name: data.name,
+          percent: data.percent,
+          ...(withLeftover ? { leftover_to: leftover } : {}),
+        })
+        .eq("id", data.listId)
+        .eq("company_id", companyId)
+        .select("id");
+    let { data: updated, error } = await update(true);
+    if (isMissingColumn(error)) {
+      if (leftover === "debt") throw new Error(NEEDS_MIGRATION);
+      ({ data: updated, error } = await update(false));
+    }
     if (error) throw new Error(error.message);
     if (!updated || updated.length === 0) throw new Error("قائمة الخصم غير موجودة");
     return { ok: true };
@@ -906,8 +1007,10 @@ export const applyDeductionToMonth = createServerFn({ method: "POST" })
     if (setErr) throw new Error(setErr.message);
 
     const inMonth = new Set(data.rowKeys);
-    const rows = await fetchRows(supabase, { listId: data.listId }, false);
-    const entries = await fetchEntries(supabase, { listId: data.listId });
+    const [rows, entries] = await Promise.all([
+      fetchRows(supabase, { listId: data.listId }, false),
+      fetchEntries(supabase, { listId: data.listId }),
+    ]);
     const otherMonths = new Map<string, number>();
     const thisMonth = new Map<string, DbEntry>();
     for (const e of entries) {
@@ -921,6 +1024,7 @@ export const applyDeductionToMonth = createServerFn({ method: "POST" })
     const now = new Date().toISOString();
     const upserts: Record<string, unknown>[] = [];
     const removeIds: string[] = [];
+    const writes: PromiseLike<{ error: { message: string } | null }>[] = [];
     for (const r of rows) {
       const existing = thisMonth.get(r.id);
       if (existing?.is_manual) continue;
@@ -946,22 +1050,26 @@ export const applyDeductionToMonth = createServerFn({ method: "POST" })
         removeIds.push(r.id);
       }
     }
-    for (let i = 0; i < upserts.length; i += 300) {
-      const { error } = await supabase
-        .from("payroll_deduction_entries")
-        .upsert(upserts.slice(i, i + 300) as never, { onConflict: "row_id,year,month,kind" });
-      if (error) throw new Error(error.message);
+    // Every batch at once instead of one after another.
+    for (let i = 0; i < upserts.length; i += 500) {
+      writes.push(
+        supabase
+          .from("payroll_deduction_entries")
+          .upsert(upserts.slice(i, i + 500) as never, { onConflict: "row_id,year,month,kind" }),
+      );
     }
     for (let i = 0; i < removeIds.length; i += 200) {
-      const { error } = await supabase
-        .from("payroll_deduction_entries")
-        .delete()
-        .eq("month", data.month)
-        .eq("year", data.year)
-        .eq("kind", "deduct")
-        .in("row_id", removeIds.slice(i, i + 200));
-      if (error) throw new Error(error.message);
+      writes.push(
+        supabase
+          .from("payroll_deduction_entries")
+          .delete()
+          .eq("month", data.month)
+          .eq("year", data.year)
+          .eq("kind", "deduct")
+          .in("row_id", removeIds.slice(i, i + 200)),
+      );
     }
+    for (const { error } of await Promise.all(writes)) if (error) throw new Error(error.message);
     return { ok: true };
   });
 
@@ -980,7 +1088,7 @@ export const removeDeductionFromMonth = createServerFn({ method: "POST" })
       .eq("list_id", data.listId)
       .eq("month", data.month)
       .eq("year", data.year)
-      .eq("kind", "deduct");
+      .in("kind", ["deduct", "transfer", "waive"]);
     if (eErr) throw new Error(eErr.message);
     const { error } = await supabase
       .from("payroll_deduction_months")
@@ -992,9 +1100,59 @@ export const removeDeductionFromMonth = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+async function requireOwnRow(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  companyId: string,
+  rowId: string,
+): Promise<{ id: string; list_id: string; balance: unknown }> {
+  const { data: row } = await supabase
+    .from("payroll_deduction_rows")
+    .select("id, list_id, balance")
+    .eq("id", rowId)
+    .eq("company_id", companyId)
+    .maybeSingle();
+  if (!row) throw new Error("الصف غير موجود أو لا يتبع شركتك");
+  return row;
+}
+
+// What's still owed on one row before a month (balance ± every other
+// month's entries), and the month's automatic percent if the list is
+// applied to it (undefined = not applied).
+async function rowBeforeMonth(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  row: { id: string; list_id: string; balance: unknown },
+  month: number,
+  year: number,
+): Promise<{ remainingBefore: number; percent: number | null | undefined }> {
+  const [{ data: setting }, { data: others, error: oErr }] = await Promise.all([
+    supabase
+      .from("payroll_deduction_months")
+      .select("percent")
+      .eq("list_id", row.list_id)
+      .eq("month", month)
+      .eq("year", year)
+      .maybeSingle(),
+    supabase
+      .from("payroll_deduction_entries")
+      .select("row_id, amount, month, year, kind, is_manual")
+      .eq("row_id", row.id),
+  ]);
+  if (oErr) throw new Error(oErr.message);
+  const effectElsewhere = ((others ?? []) as DbEntry[])
+    .filter((e) => !(e.month === month && e.year === year))
+    .reduce((s, e) => s + owedEffect(e), 0);
+  return {
+    remainingBefore: round2((toNum(row.balance) ?? 0) + effectElsewhere),
+    percent: setting ? toNum(setting.percent) : undefined,
+  };
+}
+
 // One rider's amount for one month, typed by hand (the same stored value
 // the deduction's own page shows). null goes back to the month's automatic
-// percent.
+// percent. Either way, a "removed from this rider" mark for the month is
+// lifted.
 export const setDeductionEntry = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) =>
@@ -1009,36 +1167,28 @@ export const setDeductionEntry = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveAccountsCompany(supabase, userId, "salaries", true);
-    const { data: row } = await supabase
-      .from("payroll_deduction_rows")
-      .select("id, list_id, balance")
-      .eq("id", data.rowId)
-      .eq("company_id", companyId)
-      .maybeSingle();
-    if (!row) throw new Error("الصف غير موجود أو لا يتبع شركتك");
+    const row = await requireOwnRow(supabase, companyId, data.rowId);
 
-    let amount = data.amount;
-    let isManual = true;
-    if (amount === null) {
-      isManual = false;
-      const { data: setting } = await supabase
-        .from("payroll_deduction_months")
-        .select("percent")
-        .eq("list_id", row.list_id)
+    // Lifting the "removed" mark and working out the automatic amount don't
+    // depend on each other — done together.
+    const [{ error: wErr }, before] = await Promise.all([
+      supabase
+        .from("payroll_deduction_entries")
+        .delete()
+        .eq("row_id", row.id)
         .eq("month", data.month)
         .eq("year", data.year)
-        .maybeSingle();
-      if (setting) {
-        const { data: others, error: oErr } = await supabase
-          .from("payroll_deduction_entries")
-          .select("row_id, amount, month, year, kind, is_manual")
-          .eq("row_id", row.id);
-        if (oErr) throw new Error(oErr.message);
-        const effectElsewhere = ((others ?? []) as DbEntry[])
-          .filter((e) => !(e.month === data.month && e.year === data.year))
-          .reduce((s, e) => s + owedEffect(e), 0);
-        amount = autoDeduction((toNum(row.balance) ?? 0) + effectElsewhere, toNum(setting.percent));
-      }
+        .eq("kind", "waive"),
+      data.amount === null
+        ? rowBeforeMonth(supabase, row, data.month, data.year)
+        : Promise.resolve(null),
+    ]);
+    if (wErr) throw new Error(wErr.message);
+
+    let amount = data.amount;
+    const isManual = amount !== null;
+    if (before && before.percent !== undefined) {
+      amount = autoDeduction(before.remainingBefore, before.percent);
     }
 
     if (amount === null || (!isManual && amount <= 0)) {
@@ -1050,7 +1200,7 @@ export const setDeductionEntry = createServerFn({ method: "POST" })
         .eq("year", data.year)
         .eq("kind", "deduct");
       if (error) throw new Error(error.message);
-      return { ok: true };
+      return { ok: true, amount: null as number | null, isManual: false };
     }
     const { error } = await supabase.from("payroll_deduction_entries").upsert(
       {
@@ -1067,13 +1217,98 @@ export const setDeductionEntry = createServerFn({ method: "POST" })
       { onConflict: "row_id,year,month,kind" },
     );
     if (error) throw new Error(error.message);
-    return { ok: true };
+    return { ok: true, amount: amount as number | null, isManual };
+  });
+
+// Removes a custom deduction from one rider in one month's salaries: nothing
+// is taken from that salary, and whatever was owed is dropped — not carried
+// to a later month, not moved to the debt list. `waive: false` undoes it
+// (back to the month's automatic amount).
+export const waiveDeductionEntry = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z.object({ rowId: z.string().uuid(), ...PeriodSchema, waive: z.boolean() }).parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const companyId = await resolveAccountsCompany(supabase, userId, "salaries", true);
+    const row = await requireOwnRow(supabase, companyId, data.rowId);
+    const list = await requireOwnList(supabase, companyId, row.list_id);
+    if (list.kind !== "custom")
+      throw new Error("السلف والمديونيات مينفعش تتشال — عدّل المبلغ بدل كده");
+
+    const { remainingBefore, percent } = await rowBeforeMonth(supabase, row, data.month, data.year);
+    const base = {
+      row_id: row.id,
+      list_id: row.list_id,
+      company_id: companyId,
+      month: data.month,
+      year: data.year,
+      updated_at: new Date().toISOString(),
+    };
+    const clearMonth = async (kinds: EntryKind[]) => {
+      const { error } = await supabase
+        .from("payroll_deduction_entries")
+        .delete()
+        .eq("row_id", row.id)
+        .eq("month", data.month)
+        .eq("year", data.year)
+        .in("kind", kinds);
+      if (error) throw new Error(error.message);
+    };
+
+    if (data.waive) {
+      // Written first (a database without the migration refuses 'waive'
+      // and nothing is lost). A typed 0 keeps a re-applied percent from
+      // deducting it again.
+      const upserts: Record<string, unknown>[] = [
+        { ...base, kind: "deduct", amount: 0, is_manual: true },
+      ];
+      if (remainingBefore > 0)
+        upserts.push({ ...base, kind: "waive", amount: remainingBefore, is_manual: true });
+      const { error } = await supabase
+        .from("payroll_deduction_entries")
+        .upsert(upserts as never, { onConflict: "row_id,year,month,kind" });
+      if (error) {
+        if (/kind_check/.test(error.message))
+          throw new Error(
+            "شيل الخصم من المندوب محتاج تحديث قاعدة البيانات الأول (migration 20261212030000)",
+          );
+        throw new Error(error.message);
+      }
+      await clearMonth(remainingBefore <= 0 ? ["waive", "transfer"] : ["transfer"]);
+      return {
+        ok: true,
+        amount: 0 as number | null,
+        isManual: true,
+        waived: Math.max(0, remainingBefore),
+      };
+    }
+
+    await clearMonth(["deduct", "transfer", "waive"]);
+    let restored: number | null = null;
+    if (percent !== undefined) {
+      const amount = autoDeduction(remainingBefore, percent);
+      if (amount > 0) {
+        restored = amount;
+        const { error } = await supabase
+          .from("payroll_deduction_entries")
+          .upsert({ ...base, kind: "deduct", amount, is_manual: false } as never, {
+            onConflict: "row_id,year,month,kind",
+          });
+        if (error) throw new Error(error.message);
+      }
+    }
+    return { ok: true, amount: restored, isManual: false, waived: 0 };
   });
 
 // Keeps the debt list in step with one month's negative salaries: every
 // rider whose net came out below zero gets the shortfall recorded as a
 // carryover on "مديونيات سابقة" for that month (so it's deducted in a later
 // month), and a carryover for a rider who's no longer negative is removed.
+// The same carryover also takes in the leftover of every custom list set to
+// move it to the debt list ('transfer' entries on that list, kept in step
+// here too: `transfers` is the month's full set, anything else is removed).
 // Called by the salary page whenever what it shows differs from what's
 // recorded — safe to repeat.
 export const syncSalaryCarryover = createServerFn({ method: "POST" })
@@ -1091,6 +1326,10 @@ export const syncSalaryCarryover = createServerFn({ method: "POST" })
             }),
           )
           .max(20000),
+        transfers: z
+          .array(z.object({ rowId: z.string().uuid(), amount: z.number().finite().positive() }))
+          .max(20000)
+          .default([]),
       })
       .parse(d),
   )
@@ -1103,7 +1342,10 @@ export const syncSalaryCarryover = createServerFn({ method: "POST" })
     const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
     const { debt: debtListId } = await ensureFixedLists(db, companyId, userId);
 
-    const rows = await fetchRows(db, { listId: debtListId }, false);
+    const [rows, lists] = await Promise.all([
+      fetchRows(db, { listId: debtListId }, false),
+      fetchLists(db, companyId),
+    ]);
     const byRider = new Map<string, string>();
     const byKey = new Map<string, string>();
     for (const r of rows) {
@@ -1115,8 +1357,23 @@ export const syncSalaryCarryover = createServerFn({ method: "POST" })
     const now = new Date().toISOString();
     const upserts: Record<string, unknown>[] = [];
     for (const item of data.items) {
-      let rowId =
-        (item.riderId ? byRider.get(item.riderId) : undefined) ?? byKey.get(item.matchedKey);
+      let rowId = item.riderId ? byRider.get(item.riderId) : undefined;
+      if (!rowId) {
+        rowId = byKey.get(item.matchedKey);
+        // An older unlinked row for this rider's number — link it now, so
+        // it's recorded under the same key the salary table uses (otherwise
+        // the two never agree and the table keeps re-syncing).
+        if (rowId && item.riderId) {
+          const { error } = await db
+            .from("payroll_deduction_rows")
+            .update({ rider_id: item.riderId })
+            .eq("id", rowId)
+            .eq("company_id", companyId);
+          if (error) throw new Error(error.message);
+          byKey.delete(item.matchedKey);
+          byRider.set(item.riderId, rowId);
+        }
+      }
       if (!rowId) {
         const { data: created, error } = await db
           .from("payroll_deduction_rows")
@@ -1145,10 +1402,68 @@ export const syncSalaryCarryover = createServerFn({ method: "POST" })
         updated_at: now,
       });
     }
-    for (let i = 0; i < upserts.length; i += 300) {
+
+    // Transfers: only onto rows of this company's lists that move their
+    // leftover to the debt list.
+    const debtModeLists = new Set(lists.filter((l) => leftoverOf(l) === "debt").map((l) => l.id));
+    const keepTransferIds = new Set<string>();
+    if (data.transfers.length > 0 && debtModeLists.size > 0) {
+      const ids = data.transfers.map((t) => t.rowId);
+      const listOfRow = new Map<string, string>();
+      for (let i = 0; i < ids.length; i += 200) {
+        const { data: found, error } = await db
+          .from("payroll_deduction_rows")
+          .select("id, list_id")
+          .eq("company_id", companyId)
+          .in("id", ids.slice(i, i + 200));
+        if (error) throw new Error(error.message);
+        for (const r of found ?? []) listOfRow.set(r.id, r.list_id);
+      }
+      for (const t of data.transfers) {
+        const listId = listOfRow.get(t.rowId);
+        if (!listId || !debtModeLists.has(listId)) continue;
+        keepTransferIds.add(t.rowId);
+        upserts.push({
+          row_id: t.rowId,
+          list_id: listId,
+          company_id: companyId,
+          month: data.month,
+          year: data.year,
+          kind: "transfer",
+          amount: round2(t.amount),
+          is_manual: false,
+          updated_at: now,
+        });
+      }
+    }
+
+    for (let i = 0; i < upserts.length; i += 500) {
       const { error } = await db
         .from("payroll_deduction_entries")
-        .upsert(upserts.slice(i, i + 300) as never, { onConflict: "row_id,year,month,kind" });
+        .upsert(upserts.slice(i, i + 500) as never, { onConflict: "row_id,year,month,kind" });
+      if (error) throw new Error(error.message);
+    }
+
+    const { data: staleT, error: staleTErr } = await db
+      .from("payroll_deduction_entries")
+      .select("row_id")
+      .eq("company_id", companyId)
+      .eq("month", data.month)
+      .eq("year", data.year)
+      .eq("kind", "transfer");
+    if (staleTErr) throw new Error(staleTErr.message);
+    const removeT = (staleT ?? [])
+      .map((e: { row_id: string }) => e.row_id)
+      .filter((id: string) => !keepTransferIds.has(id));
+    for (let i = 0; i < removeT.length; i += 200) {
+      const { error } = await db
+        .from("payroll_deduction_entries")
+        .delete()
+        .eq("company_id", companyId)
+        .eq("month", data.month)
+        .eq("year", data.year)
+        .eq("kind", "transfer")
+        .in("row_id", removeT.slice(i, i + 200));
       if (error) throw new Error(error.message);
     }
 

@@ -13,6 +13,9 @@ import {
   Plus,
   Search,
   Trash2,
+  RotateCcw,
+  Undo2,
+  X,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -62,11 +65,13 @@ import {
   type MonthlySummaryResult,
 } from "@/lib/payroll-invoices.functions";
 import {
+  autoDeduction,
   getMonthDeductions,
   applyDeductionToMonth,
   removeDeductionFromMonth,
   setDeductionEntry,
   syncSalaryCarryover,
+  waiveDeductionEntry,
   type MonthDeductionCell,
   type MonthDeductions,
 } from "@/lib/payroll-deductions.functions";
@@ -107,6 +112,50 @@ type SalaryRow = MonthlySummaryRow & {
 };
 
 const NEGATIVE_BG = "bg-red-50 dark:bg-red-950/40";
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+// The month's manual columns changed (added, filled, flipped, deleted):
+// rebuilds every row's total and the columns' stat tiles from what's
+// already loaded, instead of re-reading every invoice of the month.
+function withSummaryColumns(
+  prev: MonthlySummaryResult,
+  summaryColumns: MonthlySummaryManualColumn[],
+  patchValues: (row: MonthlySummaryRow) => Record<string, number>,
+): MonthlySummaryResult {
+  const roleById = new Map(summaryColumns.map((c) => [c.id, c.role]));
+  const totals = new Map<string, number>();
+  const rows = prev.rows.map((r) => {
+    const summaryValues: Record<string, number> = {};
+    for (const [id, v] of Object.entries(patchValues(r))) {
+      if (!roleById.has(id)) continue;
+      summaryValues[id] = v;
+      totals.set(id, (totals.get(id) ?? 0) + v);
+    }
+    let grandTotal = Object.values(r.totalsByInvoice).reduce((a, n) => a + n, 0);
+    for (const [id, v] of Object.entries(summaryValues))
+      grandTotal += roleById.get(id) === "deduction" ? -v : v;
+    return { ...r, summaryValues, grandTotal: round2(grandTotal) };
+  });
+  // The manual columns' tiles are always the last ones.
+  const invoiceStats = prev.columnStats.slice(
+    0,
+    prev.columnStats.length - prev.summaryColumns.length,
+  );
+  return {
+    ...prev,
+    summaryColumns,
+    rows,
+    columnStats: [
+      ...invoiceStats,
+      ...summaryColumns.map((c) => ({
+        columnName: c.columnName,
+        role: c.role,
+        total: totals.get(c.id) ?? 0,
+      })),
+    ],
+  };
+}
 
 // One deduction list's row in the "apply this month" panel: on/off, the
 // percent for the automatic amount, and (re)apply.
@@ -232,6 +281,7 @@ export function MonthlySummaryView({
   const removeDeductionFn = useServerFn(removeDeductionFromMonth);
   const setDeductionEntryFn = useServerFn(setDeductionEntry);
   const syncCarryoverFn = useServerFn(syncSalaryCarryover);
+  const waiveDeductionFn = useServerFn(waiveDeductionEntry);
   const setSalaryNoteFn = useServerFn(setSalaryNote);
 
   const notesKey = ["payroll-salary-notes", companyId, month, year];
@@ -259,17 +309,46 @@ export function MonthlySummaryView({
     queryFn: () => getMonthlySummary(supabase, companyId, Number(month), Number(year)),
   });
   const refreshSummary = () => queryClient.invalidateQueries({ queryKey: summaryQueryKey });
+  // Applies a change to the loaded summary right away; the cache is only
+  // marked stale (re-read on the next visit), not re-read now — that's the
+  // heaviest read on the page.
+  const patchSummary = (
+    summaryColumns: (cols: MonthlySummaryManualColumn[]) => MonthlySummaryManualColumn[],
+    patchValues: (row: MonthlySummaryRow) => Record<string, number> = (r) => r.summaryValues,
+  ) => {
+    const prev = queryClient.getQueryData<MonthlySummaryResult>(summaryQueryKey);
+    if (!prev) return refreshSummary();
+    queryClient.setQueryData<MonthlySummaryResult>(
+      summaryQueryKey,
+      withSummaryColumns(prev, summaryColumns(prev.summaryColumns), patchValues),
+    );
+    return queryClient.invalidateQueries({ queryKey: summaryQueryKey, refetchType: "none" });
+  };
 
   const deductionsKey = ["payroll-month-deductions", companyId, month, year];
   const deductionsQuery = useQuery({
     queryKey: deductionsKey,
     queryFn: () => getMonthDeductions(supabase, companyId, Number(month), Number(year)),
   });
-  const refreshDeductions = async () => {
-    await queryClient.invalidateQueries({ queryKey: deductionsKey });
+  // The other deduction pages read the same entries — marked stale so they
+  // re-read when next opened.
+  const markDeductionPagesStale = () => {
     queryClient.invalidateQueries({ queryKey: ["payroll-deduction-lists"] });
     queryClient.invalidateQueries({ queryKey: ["payroll-deduction-detail"] });
     queryClient.invalidateQueries({ queryKey: ["payroll-deductions-report"] });
+  };
+  const refreshDeductions = async () => {
+    await queryClient.invalidateQueries({ queryKey: deductionsKey });
+    markDeductionPagesStale();
+  };
+  // After a single-cell change the month isn't re-read at all: the cell is
+  // patched in place (with what the server saved), and the cache is only
+  // marked stale. Re-reading after every edit was slow, and a re-read that
+  // started before a later edit was saved could put the old value back —
+  // the amount then vanished and wasn't taken off the salary.
+  const markDeductionsStale = () => {
+    void queryClient.invalidateQueries({ queryKey: deductionsKey, refetchType: "none" });
+    markDeductionPagesStale();
   };
   const appliedLists = useMemo(
     () => (deductionsQuery.data?.lists ?? []).filter((l) => l.applied),
@@ -310,33 +389,94 @@ export function MonthlySummaryView({
   // runs behind it and the month's deductions are re-read in the
   // background afterwards, instead of the cell spinning until a full reload
   // of every deduction finished. A failed save rolls the cell back.
-  const handleDeductionSave = async (rowId: string, value: number | null) => {
-    const previous = queryClient.getQueryData<MonthDeductions>(deductionsKey);
-    if (value !== null && previous) {
-      queryClient.setQueryData<MonthDeductions>(deductionsKey, {
-        ...previous,
-        cells: Object.fromEntries(
-          Object.entries(previous.cells).map(([key, byList]) => [
-            key,
-            Object.fromEntries(
+  const patchCell = (
+    previous: MonthDeductions,
+    rowId: string,
+    patch: (cell: MonthDeductionCell) => MonthDeductionCell,
+  ): MonthDeductions => ({
+    ...previous,
+    cells: Object.fromEntries(
+      Object.entries(previous.cells).map(([key, byList]) => [
+        key,
+        Object.values(byList).some((c) => c.rowId === rowId)
+          ? Object.fromEntries(
               Object.entries(byList).map(([listId, cell]) => [
                 listId,
-                cell.rowId === rowId ? { ...cell, amount: value, isManual: true } : cell,
+                cell.rowId === rowId ? patch(cell) : cell,
               ]),
-            ),
-          ]),
-        ),
-      });
-    }
+            )
+          : byList,
+      ]),
+    ),
+  });
+
+  const patchCellNow = (rowId: string, patch: (cell: MonthDeductionCell) => MonthDeductionCell) => {
+    const current = queryClient.getQueryData<MonthDeductions>(deductionsKey);
+    if (current) queryClient.setQueryData(deductionsKey, patchCell(current, rowId, patch));
+  };
+
+  const handleDeductionSave = async (rowId: string, value: number | null) => {
+    const previous = queryClient.getQueryData<MonthDeductions>(deductionsKey);
+    // Blank = back to the month's automatic percent, worked out here the
+    // same way the server does, so the net updates at once either way.
+    const listOf = (cellRowId: string) => {
+      for (const byList of Object.values(previous?.cells ?? {}))
+        for (const [listId, c] of Object.entries(byList))
+          if (c.rowId === cellRowId) return appliedLists.find((l) => l.id === listId);
+      return undefined;
+    };
+    patchCellNow(rowId, (cell) => {
+      if (value !== null) return { ...cell, amount: value, isManual: true, waived: 0 };
+      const list = listOf(rowId);
+      const auto = list ? autoDeduction(cell.remainingBefore, list.percent) : 0;
+      return { ...cell, amount: auto > 0 ? auto : null, isManual: false, waived: 0 };
+    });
     try {
-      await setDeductionEntryFn({
+      const saved = await setDeductionEntryFn({
         data: { rowId, month: Number(month), year: Number(year), amount: value },
       });
-      void refreshDeductions();
+      patchCellNow(rowId, (cell) => ({
+        ...cell,
+        amount: saved.amount,
+        isManual: saved.isManual,
+        waived: 0,
+      }));
+      markDeductionsStale();
     } catch (err) {
       if (previous) queryClient.setQueryData(deductionsKey, previous);
       toast.error(errText(err, t("invoices.toastCellSaveFailed")));
       throw err;
+    }
+  };
+
+  // Removes a custom deduction from one rider this month (nothing taken,
+  // nothing carried) — or puts it back. Shown at once, saved behind it.
+  const handleWaive = async (rowId: string, waive: boolean) => {
+    const previous = queryClient.getQueryData<MonthDeductions>(deductionsKey);
+    if (waive) {
+      patchCellNow(rowId, (cell) => ({
+        ...cell,
+        amount: 0,
+        isManual: true,
+        waived: Math.max(0, cell.remainingBefore),
+        transferred: 0,
+      }));
+    }
+    try {
+      const saved = await waiveDeductionFn({
+        data: { rowId, month: Number(month), year: Number(year), waive },
+      });
+      patchCellNow(rowId, (cell) => ({
+        ...cell,
+        amount: saved.amount,
+        isManual: saved.isManual,
+        waived: saved.waived,
+        transferred: 0,
+      }));
+      markDeductionsStale();
+    } catch (err) {
+      if (previous) queryClient.setQueryData(deductionsKey, previous);
+      toast.error(errText(err, t("invoices.waiveFailed")));
     }
   };
 
@@ -375,19 +515,34 @@ export function MonthlySummaryView({
   }) => {
     try {
       const value = parseAmount(input.value);
-      await addSummaryColumnFn({
+      const rowKeys = value === null ? [] : targetRowKeys(input.scope);
+      const role = input.role === "deduction" ? ("deduction" as const) : ("addition" as const);
+      const { id } = await addSummaryColumnFn({
         data: {
           month: Number(month),
           year: Number(year),
           columnName: input.columnName,
-          role: input.role === "deduction" ? "deduction" : "addition",
+          role,
           note: input.note || null,
           value,
-          rowKeys: value === null ? [] : targetRowKeys(input.scope),
+          rowKeys,
         },
       });
       toast.success(t("invoices.toastColumnAdded"));
-      await refreshSummary();
+      const keys = new Set(rowKeys);
+      await patchSummary(
+        (cols) => [
+          ...cols,
+          {
+            id,
+            columnName: input.columnName,
+            role,
+            note: input.note || null,
+          },
+        ],
+        (r) =>
+          value !== null && keys.has(r.key) ? { ...r.summaryValues, [id]: value } : r.summaryValues,
+      );
     } catch (err) {
       toast.error(errText(err, t("invoices.toastColumnAddFailed")));
       throw err;
@@ -399,11 +554,21 @@ export function MonthlySummaryView({
     try {
       const rowKeys = targetRowKeys(input.scope);
       if (rowKeys.length === 0) return;
-      await setSummaryValuesFn({
-        data: { columnId: fillColumn.id, rowKeys, value: parseAmount(input.value) },
-      });
+      const value = parseAmount(input.value);
+      const columnId = fillColumn.id;
+      await setSummaryValuesFn({ data: { columnId, rowKeys, value } });
       toast.success(t("invoices.toastColumnFilled"));
-      await refreshSummary();
+      const keys = new Set(rowKeys);
+      await patchSummary(
+        (cols) => cols,
+        (r) => {
+          if (!keys.has(r.key)) return r.summaryValues;
+          const next = { ...r.summaryValues };
+          if (value === null) delete next[columnId];
+          else next[columnId] = value;
+          return next;
+        },
+      );
     } catch (err) {
       toast.error(errText(err, t("invoices.toastColumnFillFailed")));
       throw err;
@@ -453,7 +618,13 @@ export function MonthlySummaryView({
           role: col.role === "addition" ? "deduction" : "addition",
         },
       });
-      await refreshSummary();
+      await patchSummary((cols) =>
+        cols.map((c) =>
+          c.id === col.id
+            ? { ...c, role: c.role === "addition" ? ("deduction" as const) : ("addition" as const) }
+            : c,
+        ),
+      );
     } catch (err) {
       toast.error(errText(err, t("invoices.toastRoleUpdateFailed")));
     }
@@ -462,9 +633,10 @@ export function MonthlySummaryView({
   const handleDeleteSummaryColumn = async () => {
     if (!deletingColumn) return;
     try {
-      await deleteSummaryColumnFn({ data: { columnId: deletingColumn.id } });
+      const columnId = deletingColumn.id;
+      await deleteSummaryColumnFn({ data: { columnId } });
       toast.success(t("invoices.toastColumnDeleted"));
-      await refreshSummary();
+      await patchSummary((cols) => cols.filter((c) => c.id !== columnId));
     } catch (err) {
       toast.error(errText(err, t("invoices.toastColumnDeleteFailed")));
     } finally {
@@ -528,41 +700,98 @@ export function MonthlySummaryView({
       string,
       { riderId: string | null; matchedKey: string; amount: number }
     >();
+    // Custom lists set to move their leftover to the debt list: whatever of
+    // this month's amount owed wasn't deducted (and wasn't removed) goes
+    // there, on top of a negative salary.
+    const debtModeLists = appliedLists.filter((l) => l.leftoverTo === "debt");
+    const desiredTransfers = new Map<string, number>();
     for (const r of salaryRows) {
-      if (r.net >= 0) continue;
+      let owed = r.net < 0 ? -r.net : 0;
+      for (const l of debtModeLists) {
+        const c = r.deductions[l.id];
+        if (!c) continue;
+        const left = round2(c.remainingBefore - (c.amount ?? 0) - c.waived);
+        if (left > 0) {
+          desiredTransfers.set(c.rowId, left);
+          owed += left;
+        }
+      }
+      owed = round2(owed);
+      if (owed <= 0) continue;
       desired.set(r.key, {
         riderId: r.riderId,
         matchedKey: r.riderId
           ? (r.iqamaNumber ?? r.idNumber ?? r.riderId)
           : (r.matchedKey ?? r.key.replace(/^u:/, "")),
-        amount: Math.round(-r.net * 100) / 100,
+        amount: owed,
       });
     }
     const recorded = deductionsQuery.data.carryovers;
     const recordedKeys = Object.keys(recorded);
+    const recordedTransfers = new Map<string, number>();
+    for (const byList of Object.values(deductionsQuery.data.cells))
+      for (const c of Object.values(byList))
+        if (c.transferred > 0) recordedTransfers.set(c.rowId, c.transferred);
+    const same = (a: number | undefined, b: number) => a !== undefined && Math.abs(a - b) < 0.005;
     const inSync =
       recordedKeys.length === desired.size &&
-      recordedKeys.every((k) => {
-        const d = desired.get(k);
-        return d !== undefined && Math.abs(d.amount - recorded[k]) < 0.005;
-      });
+      recordedKeys.every((k) => same(desired.get(k)?.amount, recorded[k])) &&
+      recordedTransfers.size === desiredTransfers.size &&
+      [...recordedTransfers].every(([id, n]) => same(desiredTransfers.get(id), n));
     if (inSync) return;
-    syncingRef.current = true;
-    syncCarryoverFn({
-      data: { month: Number(month), year: Number(year), items: [...desired.values()] },
-    })
-      .then(() => refreshDeductions())
-      .catch((err) => {
-        setSyncError(true);
-        toast.error(errText(err, t("invoices.carryoverSyncFailed")));
+    // Waits for a short pause, so a run of quick edits syncs once.
+    const timer = setTimeout(() => {
+      if (syncingRef.current) return;
+      syncingRef.current = true;
+      const hadNewRows = [...desired.keys()].some((k) => !(k in recorded));
+      syncCarryoverFn({
+        data: {
+          month: Number(month),
+          year: Number(year),
+          items: [...desired.values()],
+          transfers: [...desiredTransfers].map(([rowId, amount]) => ({ rowId, amount })),
+        },
       })
-      .finally(() => {
-        syncingRef.current = false;
-      });
+        .then(() => {
+          // What was just written is now what's recorded — patched in place
+          // rather than re-reading the month.
+          const current = queryClient.getQueryData<MonthDeductions>(deductionsKey);
+          if (current) {
+            queryClient.setQueryData<MonthDeductions>(deductionsKey, {
+              ...current,
+              carryovers: Object.fromEntries([...desired].map(([k, v]) => [k, v.amount] as const)),
+              cells: Object.fromEntries(
+                Object.entries(current.cells).map(([key, byList]) => [
+                  key,
+                  Object.fromEntries(
+                    Object.entries(byList).map(([listId, c]) => [
+                      listId,
+                      { ...c, transferred: desiredTransfers.get(c.rowId) ?? 0 },
+                    ]),
+                  ),
+                ]),
+              ),
+            });
+          }
+          // A rider newly added to the debt list only gets their own row
+          // there from the server — re-read in the background in that case.
+          if (hadNewRows && appliedLists.some((l) => l.kind === "debt")) void refreshDeductions();
+          else markDeductionsStale();
+        })
+        .catch((err) => {
+          setSyncError(true);
+          toast.error(errText(err, t("invoices.carryoverSyncFailed")));
+        })
+        .finally(() => {
+          syncingRef.current = false;
+        });
+    }, 600);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     canEdit,
     salaryRows,
+    appliedLists,
     summaryQuery.data,
     summaryQuery.isFetching,
     deductionsQuery.data,
@@ -1076,21 +1305,78 @@ export function MonthlySummaryView({
                                 const cell = r.deductions[dl.id];
                                 return (
                                   <TableCell key={dl.id} className="p-1">
-                                    {cell ? (
+                                    {cell && cell.waived > 0 ? (
+                                      <div className="flex items-center gap-1 px-1 text-[11px] whitespace-nowrap text-muted-foreground">
+                                        <span className="line-through" dir="ltr">
+                                          {cell.waived.toLocaleString()}
+                                        </span>
+                                        <span>{t("invoices.waivedBadge")}</span>
+                                        {canEdit && (
+                                          <Button
+                                            type="button"
+                                            size="icon"
+                                            variant="ghost"
+                                            className="h-6 w-6"
+                                            title={t("invoices.undoWaive")}
+                                            onClick={() => void handleWaive(cell.rowId, false)}
+                                          >
+                                            <Undo2 className="h-3.5 w-3.5" />
+                                          </Button>
+                                        )}
+                                      </div>
+                                    ) : cell ? (
                                       <>
-                                        <NumberEditCell
-                                          key={`${cell.rowId}:${cell.amount ?? ""}:${cell.isManual}`}
-                                          initial={cell.amount}
-                                          canEdit={canEdit}
-                                          onSave={(value) => handleDeductionSave(cell.rowId, value)}
-                                        />
+                                        <div className="flex items-center gap-0.5">
+                                          <NumberEditCell
+                                            key={`${cell.rowId}:${cell.amount ?? ""}:${cell.isManual}`}
+                                            initial={cell.amount}
+                                            canEdit={canEdit}
+                                            // A cleared cell means nothing is taken
+                                            // this month (0) — "back to automatic"
+                                            // is its own button below.
+                                            onSave={(value) =>
+                                              handleDeductionSave(cell.rowId, value ?? 0)
+                                            }
+                                          />
+                                          {canEdit && cell.isManual && (
+                                            <Button
+                                              type="button"
+                                              size="icon"
+                                              variant="ghost"
+                                              className="h-6 w-6 shrink-0 text-muted-foreground hover:text-primary"
+                                              title={t("invoices.deductionBackToAuto")}
+                                              onClick={() =>
+                                                void handleDeductionSave(cell.rowId, null).catch(
+                                                  () => undefined,
+                                                )
+                                              }
+                                            >
+                                              <RotateCcw className="h-3.5 w-3.5" />
+                                            </Button>
+                                          )}
+                                          {canEdit && dl.kind === "custom" && (
+                                            <Button
+                                              type="button"
+                                              size="icon"
+                                              variant="ghost"
+                                              className="h-6 w-6 shrink-0 text-muted-foreground hover:text-destructive"
+                                              title={t("invoices.waiveDeduction")}
+                                              onClick={() => void handleWaive(cell.rowId, true)}
+                                            >
+                                              <X className="h-3.5 w-3.5" />
+                                            </Button>
+                                          )}
+                                        </div>
                                         <div className="text-[10px] whitespace-nowrap text-muted-foreground">
                                           {t("invoices.deductionRemainingShort")}{" "}
                                           <span dir="ltr">
-                                            {(
-                                              cell.remainingBefore - (cell.amount ?? 0)
+                                            {round2(
+                                              cell.remainingBefore - (cell.amount ?? 0),
                                             ).toLocaleString()}
                                           </span>
+                                          {dl.leftoverTo === "debt" &&
+                                            cell.remainingBefore - (cell.amount ?? 0) > 0.005 &&
+                                            ` ← ${t("invoices.leftoverToDebtShort")}`}
                                           {cell.isManual && ` · ${t("invoices.manualBadge")}`}
                                         </div>
                                       </>
