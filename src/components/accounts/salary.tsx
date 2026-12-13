@@ -999,6 +999,15 @@ export function MonthlySummaryView({
     return null;
   };
 
+  // The sort order is frozen when the user picks a sort: editing a row (an
+  // advance, a deduction…) changes its values but must not make it jump to a
+  // new position. Rows that weren't there when the sort was taken go last.
+  const sortOrderRef = useRef<{
+    sort: SortState;
+    computed: unknown;
+    rank: Map<string, number>;
+  } | null>(null);
+
   const visibleRows = useMemo(() => {
     let rows = salaryRows.filter((r) => !excludedRows.has(r.key) && areaOk(r));
     if (negativeOnly) rows = rows.filter((r) => r.net < 0);
@@ -1012,7 +1021,20 @@ export function MonthlySummaryView({
           (r.matchedKey ?? "").toLowerCase().includes(q),
       );
     }
-    return sortRows(rows, sort, sortValue);
+    if (!sort) {
+      sortOrderRef.current = null;
+      return rows;
+    }
+    let frozen = sortOrderRef.current;
+    if (!frozen || frozen.sort !== sort || frozen.computed !== view.computed) {
+      const rank = new Map<string, number>();
+      sortRows(salaryRows, sort, sortValue).forEach((r, i) => rank.set(r.key, i));
+      frozen = { sort, computed: view.computed, rank };
+      sortOrderRef.current = frozen;
+    }
+    const rank = frozen.rank;
+    const pos = (r: SalaryRow) => rank.get(r.key) ?? Number.MAX_SAFE_INTEGER;
+    return [...rows].sort((a, b) => pos(a) - pos(b));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [salaryRows, excludedRows, negativeOnly, search, sort, areaFilter, view.computed]);
 
