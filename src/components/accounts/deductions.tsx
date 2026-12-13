@@ -91,6 +91,7 @@ import {
   STICKY_CHECK_COL,
   STICKY_NAME_COL,
   type SortState,
+  GRID_TABLE,
 } from "@/components/accounts/shared";
 
 // A column whose values look numeric in most filled rows — candidates for a
@@ -766,7 +767,7 @@ function DeductionListView({
                 <p className="text-sm text-muted-foreground">{t("invoices.noRowsYet")}</p>
               ) : (
                 <div className="max-h-[65vh] overflow-auto rounded-md border">
-                  <Table wrapperClassName="overflow-visible">
+                  <Table wrapperClassName="overflow-visible" className={GRID_TABLE}>
                     <TableHeader>
                       <TableRow>
                         <TableHead className={STICKY_CORNER_CHECK}>
@@ -1108,7 +1109,7 @@ export function DeductionsTab({
             {t("invoices.noDeductionLists")}
           </p>
         ) : (
-          <Table>
+          <Table className={GRID_TABLE}>
             <TableHeader>
               <TableRow>
                 <TableHead>{t("invoices.nameLabel")}</TableHead>

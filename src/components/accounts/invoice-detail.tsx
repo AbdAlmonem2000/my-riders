@@ -109,6 +109,7 @@ import {
   nextSort,
   sortRows,
   type SortState,
+  GRID_TABLE,
 } from "@/components/accounts/shared";
 import { RiderCount } from "@/components/accounts/page-header";
 
@@ -953,7 +954,7 @@ export function InvoiceDetail({
                       </div>
                     )}
                     <div className="max-h-72 overflow-y-auto rounded-md border">
-                      <Table wrapperClassName="overflow-visible">
+                      <Table wrapperClassName="overflow-visible" className={GRID_TABLE}>
                         <TableHeader>
                           <TableRow>
                             {canEdit && (
@@ -1121,7 +1122,7 @@ export function InvoiceDetail({
                     <p className="text-sm text-muted-foreground">{t("invoices.noRowsYet")}</p>
                   ) : (
                     <div className="max-h-[65vh] overflow-auto rounded-md border">
-                      <Table wrapperClassName="overflow-visible">
+                      <Table wrapperClassName="overflow-visible" className={GRID_TABLE}>
                         <TableHeader>
                           <TableRow>
                             <TableHead className={STICKY_CORNER_CHECK}>

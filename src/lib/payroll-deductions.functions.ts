@@ -390,7 +390,10 @@ export interface MonthDeductions {
     applied: boolean;
     percent: number | null;
   }[];
-  // Per salary row key → per applied list id.
+  // Per salary row key → per list id. Every list has its cells here, not
+  // only the applied ones, so the salary page can show a list being
+  // applied/previewed at once (working the amounts out itself) instead of
+  // waiting for the server and a full re-read; it only shows applied lists.
   cells: Record<string, Record<string, MonthDeductionCell>>;
   // This month's negative salaries already recorded on the debt list, per
   // salary row key.
@@ -448,7 +451,7 @@ export async function getMonthDeductions(
 
   const cells: MonthDeductions["cells"] = {};
   for (const r of rows) {
-    if (!r.list_id || !appliedPercent.has(r.list_id)) continue;
+    if (!r.list_id) continue;
     const key = deductionRowKey(r.rider_id, r.matched_key);
     const balance = toNum(r.balance) ?? 0;
     const entry = thisMonth.get(r.id);
@@ -992,25 +995,28 @@ export const applyDeductionToMonth = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveAccountsCompany(supabase, userId, "salaries", true);
-    await requireOwnList(supabase, companyId, data.listId);
-
-    const { error: setErr } = await supabase.from("payroll_deduction_months").upsert(
-      {
-        list_id: data.listId,
-        company_id: companyId,
-        month: data.month,
-        year: data.year,
-        percent: data.percent,
-      },
-      { onConflict: "list_id,year,month" },
-    );
-    if (setErr) throw new Error(setErr.message);
-
-    const inMonth = new Set(data.rowKeys);
-    const [rows, entries] = await Promise.all([
+    // The ownership check and the reads run together (the reads are under
+    // RLS anyway); nothing is written before the check passed.
+    const [, rows, entries] = await Promise.all([
+      requireOwnList(supabase, companyId, data.listId),
       fetchRows(supabase, { listId: data.listId }, false),
       fetchEntries(supabase, { listId: data.listId }),
     ]);
+
+    const monthWrite: PromiseLike<{ error: { message: string } | null }> = supabase
+      .from("payroll_deduction_months")
+      .upsert(
+        {
+          list_id: data.listId,
+          company_id: companyId,
+          month: data.month,
+          year: data.year,
+          percent: data.percent,
+        },
+        { onConflict: "list_id,year,month" },
+      );
+
+    const inMonth = new Set(data.rowKeys);
     const otherMonths = new Map<string, number>();
     const thisMonth = new Map<string, DbEntry>();
     for (const e of entries) {
@@ -1024,7 +1030,7 @@ export const applyDeductionToMonth = createServerFn({ method: "POST" })
     const now = new Date().toISOString();
     const upserts: Record<string, unknown>[] = [];
     const removeIds: string[] = [];
-    const writes: PromiseLike<{ error: { message: string } | null }>[] = [];
+    const writes: PromiseLike<{ error: { message: string } | null }>[] = [monthWrite];
     for (const r of rows) {
       const existing = thisMonth.get(r.id);
       if (existing?.is_manual) continue;
@@ -1082,21 +1088,22 @@ export const removeDeductionFromMonth = createServerFn({ method: "POST" })
     const { supabase, userId } = context;
     const companyId = await resolveAccountsCompany(supabase, userId, "salaries", true);
     await requireOwnList(supabase, companyId, data.listId);
-    const { error: eErr } = await supabase
-      .from("payroll_deduction_entries")
-      .delete()
-      .eq("list_id", data.listId)
-      .eq("month", data.month)
-      .eq("year", data.year)
-      .in("kind", ["deduct", "transfer", "waive"]);
-    if (eErr) throw new Error(eErr.message);
-    const { error } = await supabase
-      .from("payroll_deduction_months")
-      .delete()
-      .eq("list_id", data.listId)
-      .eq("month", data.month)
-      .eq("year", data.year);
-    if (error) throw new Error(error.message);
+    const results = await Promise.all([
+      supabase
+        .from("payroll_deduction_entries")
+        .delete()
+        .eq("list_id", data.listId)
+        .eq("month", data.month)
+        .eq("year", data.year)
+        .in("kind", ["deduct", "transfer", "waive"]),
+      supabase
+        .from("payroll_deduction_months")
+        .delete()
+        .eq("list_id", data.listId)
+        .eq("month", data.month)
+        .eq("year", data.year),
+    ]);
+    for (const { error } of results) if (error) throw new Error(error.message);
     return { ok: true };
   });
 

@@ -43,7 +43,7 @@ import {
 import { createInvoice, deleteInvoice, listInvoices } from "@/lib/payroll-invoices.functions";
 import { errText } from "@/lib/error-text";
 import { useLanguage } from "@/lib/i18n";
-import { MonthYearPicker } from "@/components/accounts/shared";
+import { GRID_TABLE, MonthYearPicker } from "@/components/accounts/shared";
 import { InvoiceDetail } from "@/components/accounts/invoice-detail";
 import { AccountsPageHeader } from "@/components/accounts/page-header";
 import { useAccountsAccess, useAccountsPeriod } from "@/components/accounts/use-accounts";
@@ -200,7 +200,7 @@ function AdminInvoices() {
               {t("invoices.emptyList")}
             </p>
           ) : (
-            <Table>
+            <Table className={GRID_TABLE}>
               <TableHeader>
                 <TableRow>
                   <TableHead>{t("invoices.nameLabel")}</TableHead>

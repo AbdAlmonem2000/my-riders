@@ -363,6 +363,16 @@ export const STICKY_CHECK_COL = "bg-background w-10 min-w-10 max-w-10 md:sticky 
 
 export const STICKY_NAME_COL = "bg-background md:sticky md:start-10 md:z-10";
 
+// Every accounts table draws a line between each column and each row.
+// border-separate (not collapse) so the lines stay on the sticky header and
+// the pinned name/checkbox columns while scrolling; the outer frame comes
+// from the scroll box's own border, so the last column/row get none.
+// Everything in a cell sits in the middle of its column: the text, the
+// flex rows inside it (sort buttons, edit boxes + their icons) and the
+// numbers typed into an edit box.
+export const GRID_TABLE =
+  "border-separate border-spacing-0 [&_th]:border-b [&_th]:border-e [&_td]:border-b [&_td]:border-e [&_th]:border-border [&_td]:border-border [&_tr>*:last-child]:border-e-0 [&_tbody>tr:last-child>td]:border-b-0 [&_th]:text-center [&_td]:text-center [&_th_.flex]:justify-center [&_td_.flex]:justify-center [&_td_input]:text-center";
+
 export type FillScope = "all" | "selected";
 
 // "Everyone" vs "only the riders ticked in the table" — the second choice

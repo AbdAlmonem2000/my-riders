@@ -154,6 +154,9 @@ export async function listInvoices(
   companyId: string,
   month: number,
   year: number,
+  // The rider count per invoice costs one more round of requests; the
+  // month summary doesn't show it, so it skips them.
+  { withCounts = true }: { withCounts?: boolean } = {},
 ): Promise<InvoiceSummary[]> {
   const { data: invoices, error } = await supabase
     .from("payroll_invoices")
@@ -167,14 +170,15 @@ export async function listInvoices(
   const ids = (invoices ?? []).map((i: { id: string }) => i.id);
   const countByInvoice = new Map<string, number>();
   const counts = await Promise.all(
-    ids.map((id: string) =>
+    (withCounts ? ids : []).map((id: string) =>
       supabase
         .from("payroll_invoice_rows")
         .select("id", { count: "exact", head: true })
         .eq("invoice_id", id),
     ),
   );
-  ids.forEach((id: string, i: number) => countByInvoice.set(id, counts[i].count ?? 0));
+  if (withCounts)
+    ids.forEach((id: string, i: number) => countByInvoice.set(id, counts[i].count ?? 0));
   return (invoices ?? []).map(
     (i: { id: string; name: string; month: number; year: number; created_at: string }) => ({
       id: i.id,
@@ -579,7 +583,7 @@ export async function getMonthlySummary(
       .eq("year", year)
       .order("created_at", { ascending: true }),
   );
-  const invoices = await listInvoices(supabase, companyId, month, year);
+  const invoices = await listInvoices(supabase, companyId, month, year, { withCounts: false });
   const rowMap = new Map<string, MonthlySummaryRow>();
   const availableColumns: MonthlySummaryColumnMeta[] = [];
   const invoiceStats: MonthlySummaryInvoiceStat[] = [];

@@ -28,7 +28,13 @@ export function useAccountsAccess(section: AccountsSection) {
             : "none";
   const canEdit = d ? tier === "full" : true;
   const companyId = d?.companyId ?? null;
-  return { adminCheck, canEdit, companyId, viewOnly: !!d && section !== "report" && !canEdit };
+  return {
+    adminCheck,
+    canEdit,
+    companyId,
+    isStaff: !!d?.isStaff,
+    viewOnly: !!d && section !== "report" && !canEdit,
+  };
 }
 
 export function useAccountsPeriod() {

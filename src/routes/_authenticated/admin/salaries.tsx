@@ -15,7 +15,7 @@ export const Route = createFileRoute("/_authenticated/admin/salaries")({
 // applied this month.
 function AdminSalaries() {
   const { t, lang } = useLanguage();
-  const { canEdit, companyId, viewOnly } = useAccountsAccess("salaries");
+  const { canEdit, companyId, viewOnly, isStaff } = useAccountsAccess("salaries");
   const { month, year, setMonth, setYear, ready } = useAccountsPeriod();
   return (
     <div className="space-y-4">
@@ -40,6 +40,7 @@ function AdminSalaries() {
           month={month}
           year={year}
           canEdit={canEdit}
+          showUserFilter={!isStaff}
           t={t}
           lang={lang}
         />

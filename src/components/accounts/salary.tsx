@@ -1,6 +1,6 @@
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   ArrowRight,
@@ -11,6 +11,7 @@ import {
   MoreVertical,
   Pencil,
   Plus,
+  Sigma,
   Search,
   Trash2,
   RotateCcw,
@@ -47,8 +48,20 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { AreaFilterPicker } from "@/components/area-filter-picker";
+import { UserFilterPicker } from "@/components/user-filter-picker";
 import {
   getInvoiceDetail,
   getMonthlySummary,
@@ -101,6 +114,7 @@ import {
   nextSort,
   sortRows,
   type SortState,
+  GRID_TABLE,
 } from "@/components/accounts/shared";
 
 // A salary row with this month's company deductions merged in.
@@ -112,8 +126,191 @@ type SalaryRow = MonthlySummaryRow & {
 };
 
 const NEGATIVE_BG = "bg-red-50 dark:bg-red-950/40";
+// The pinned checkbox/name cells of a negative row: the same red, but laid
+// over the page background so it's opaque — a see-through background let
+// the values scrolling sideways show through under the rider's name.
+const NEGATIVE_STICKY_BG =
+  "bg-background bg-[linear-gradient(rgb(254_242_242),rgb(254_242_242))] dark:bg-[linear-gradient(rgb(69_10_10/0.4),rgb(69_10_10/0.4))]";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+// A deduction list applied with 0% is "show the totals only": nothing is
+// taken automatically, each rider's cell shows what they owe, and the
+// amounts are typed by hand (or the list is re-applied for real).
+const isPreviewList = (l: { applied: boolean; percent: number | null }) =>
+  l.applied && l.percent === 0;
+
+// Which columns are shown, and the computed columns, are kept per company
+// in this browser. Columns are referred to by NAME (an invoice's name, a
+// manual column's name, a deduction list's id), not by the month's own
+// ids, so the same choice carries over to every month:
+//   inv:<invoice name>   sc:<manual column name>   ded:<deduction list id>
+//   ex:<invoice name>::<column name>   gross   net   cmp:<computed id>
+type ComputedPart = { ref: string; sign: 1 | -1 };
+type ComputedColumn = { id: string; name: string; parts: ComputedPart[] };
+type SalaryViewSettings = { hidden: string[]; computed: ComputedColumn[] };
+
+const viewKey = (companyId: string) => `salaryView:${companyId}`;
+
+function loadViewSettings(companyId: string): SalaryViewSettings {
+  try {
+    const raw = JSON.parse(localStorage.getItem(viewKey(companyId)) ?? "null");
+    if (raw && Array.isArray(raw.hidden) && Array.isArray(raw.computed)) return raw;
+  } catch {
+    // Nothing stored / storage blocked.
+  }
+  return { hidden: [], computed: [] };
+}
+
+function saveViewSettings(companyId: string, s: SalaryViewSettings) {
+  try {
+    localStorage.setItem(viewKey(companyId), JSON.stringify(s));
+  } catch {
+    // Not remembered — fine.
+  }
+}
+
+const toNumber = (v: unknown): number => {
+  if (v === null || v === undefined || v === "") return 0;
+  const n = Number(String(v).replace(/,/g, ""));
+  return Number.isFinite(n) ? n : 0;
+};
+
+// Builds (or edits) a computed column: a name, and the columns it adds up,
+// each as + or −.
+function ComputedColumnDialog({
+  open,
+  initial,
+  options,
+  onOpenChange,
+  onSave,
+  onDelete,
+  t,
+}: {
+  open: boolean;
+  initial: ComputedColumn | null;
+  options: { ref: string; label: string; defaultSign: 1 | -1 }[];
+  onOpenChange: (open: boolean) => void;
+  onSave: (col: ComputedColumn, hideOthers: boolean) => void;
+  onDelete: (id: string) => void;
+  t: (key: TranslationKey) => string;
+}) {
+  const [name, setName] = useState("");
+  const [parts, setParts] = useState<Map<string, 1 | -1>>(new Map());
+  const [hideOthers, setHideOthers] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setName(initial?.name ?? "");
+    setParts(new Map((initial?.parts ?? []).map((p) => [p.ref, p.sign])));
+    setHideOthers(false);
+  }, [open, initial]);
+
+  // A saved part whose column isn't in this month still shows, so editing
+  // in another month doesn't silently drop it.
+  const allOptions = [
+    ...options,
+    ...[...parts.keys()]
+      .filter((ref) => !options.some((o) => o.ref === ref))
+      .map((ref) => ({
+        ref,
+        label: ref.replace(/^(inv|sc|ex|ded):/, "").replace("::", " — "),
+        defaultSign: 1 as const,
+      })),
+  ];
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    if (parts.size === 0) {
+      toast.error(t("invoices.computedNeedParts"));
+      return;
+    }
+    onSave(
+      {
+        id: initial?.id ?? crypto.randomUUID(),
+        name: name.trim(),
+        parts: [...parts].map(([ref, sign]) => ({ ref, sign })),
+      },
+      hideOthers,
+    );
+    onOpenChange(false);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{t("invoices.computedDialogTitle")}</DialogTitle>
+          <DialogDescription>{t("invoices.computedDialogDesc")}</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-3">
+          <div className="space-y-1.5">
+            <Label>{t("invoices.computedNameLabel")}</Label>
+            <Input value={name} onChange={(e) => setName(e.target.value)} required />
+          </div>
+          <div className="max-h-72 space-y-1 overflow-y-auto rounded-md border p-2">
+            {allOptions.map((o) => {
+              const sign = parts.get(o.ref);
+              return (
+                <div key={o.ref} className="flex items-center gap-2 rounded px-1 py-0.5">
+                  <Checkbox
+                    checked={sign !== undefined}
+                    onCheckedChange={(v) =>
+                      setParts((prev) => {
+                        const next = new Map(prev);
+                        if (v) next.set(o.ref, o.defaultSign);
+                        else next.delete(o.ref);
+                        return next;
+                      })
+                    }
+                  />
+                  <span className="flex-1 text-sm">{o.label}</span>
+                  {sign !== undefined && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={`h-7 w-9 font-bold ${
+                        sign === 1 ? "text-emerald-600" : "text-destructive"
+                      }`}
+                      onClick={() =>
+                        setParts((prev) => new Map(prev).set(o.ref, sign === 1 ? -1 : 1))
+                      }
+                    >
+                      {sign === 1 ? "+" : "−"}
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <Label className="flex cursor-pointer items-center gap-2 text-sm font-normal">
+            <Checkbox checked={hideOthers} onCheckedChange={(v) => setHideOthers(!!v)} />
+            {t("invoices.computedHideOthers")}
+          </Label>
+          <DialogFooter className="gap-2">
+            {initial && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="text-destructive"
+                onClick={() => {
+                  onDelete(initial.id);
+                  onOpenChange(false);
+                }}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {t("invoices.computedDelete")}
+              </Button>
+            )}
+            <Button type="submit">{t("invoices.save")}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 // The month's manual columns changed (added, filled, flipped, deleted):
 // rebuilds every row's total and the columns' stat tiles from what's
@@ -163,6 +360,7 @@ function MonthDeductionControl({
   list,
   canEdit,
   onApply,
+  onPreview,
   onRemove,
   t,
 }: {
@@ -175,10 +373,12 @@ function MonthDeductionControl({
   };
   canEdit: boolean;
   onApply: (percent: number | null) => Promise<void>;
+  onPreview: () => Promise<void>;
   onRemove: () => Promise<void>;
   t: (key: TranslationKey) => string;
 }) {
-  const initial = list.applied ? list.percent : list.defaultPercent;
+  const preview = isPreviewList(list);
+  const initial = list.applied && !preview ? list.percent : list.defaultPercent;
   const [percent, setPercent] = useState(initial === null ? "" : String(initial));
   const [busy, setBusy] = useState(false);
 
@@ -209,10 +409,16 @@ function MonthDeductionControl({
     >
       <div className="min-w-28 flex-1 text-sm font-medium">
         {list.name}
-        {list.applied && (
-          <Badge variant="destructive" className="ms-2 text-[10px]">
-            {t("invoices.deductionAppliedBadge")}
+        {preview ? (
+          <Badge variant="secondary" className="ms-2 text-[10px]">
+            {t("invoices.deductionPreviewBadge")}
           </Badge>
+        ) : (
+          list.applied && (
+            <Badge variant="destructive" className="ms-2 text-[10px]">
+              {t("invoices.deductionAppliedBadge")}
+            </Badge>
+          )
         )}
       </div>
       <div className="flex items-center gap-1">
@@ -232,12 +438,26 @@ function MonthDeductionControl({
           <Button size="sm" className="h-8 text-xs" disabled={busy} onClick={apply}>
             {busy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : preview ? (
+              t("invoices.deductionDeductForReal")
             ) : list.applied ? (
               t("invoices.deductionReapply")
             ) : (
               t("invoices.deductionApply")
             )}
           </Button>
+          {!preview && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs"
+              disabled={busy}
+              title={t("invoices.deductionPreviewHint")}
+              onClick={() => run(onPreview)}
+            >
+              {t("invoices.deductionPreview")}
+            </Button>
+          )}
           {list.applied && (
             <Button
               size="sm"
@@ -251,6 +471,11 @@ function MonthDeductionControl({
           )}
         </>
       )}
+      {preview && (
+        <p className="w-full text-[11px] text-muted-foreground">
+          {t("invoices.deductionPreviewHint")}
+        </p>
+      )}
     </div>
   );
 }
@@ -260,6 +485,7 @@ export function MonthlySummaryView({
   month,
   year,
   canEdit,
+  showUserFilter = false,
   onBack,
   t,
   lang,
@@ -268,6 +494,9 @@ export function MonthlySummaryView({
   month: string;
   year: string;
   canEdit: boolean;
+  // The "filter by user" picker reads the company's staff list, which only
+  // the company admin may read.
+  showUserFilter?: boolean;
   onBack?: () => void;
   t: (key: TranslationKey) => string;
   lang: Lang;
@@ -355,29 +584,68 @@ export function MonthlySummaryView({
     [deductionsQuery.data?.lists],
   );
 
+  // Applying / previewing / removing a list shows in the table at once: the
+  // amounts are worked out here exactly as the server does (typed amounts
+  // kept, the rest = percent of what's owed), the save runs behind it, and
+  // the month isn't re-read afterwards — that re-read was most of the wait.
+  // A failed save puts the table back.
+  const patchList = (
+    listId: string,
+    listPatch: { applied: boolean; percent: number | null },
+    cellPatch: (cell: MonthDeductionCell, rowKey: string) => MonthDeductionCell,
+  ) => {
+    const previous = queryClient.getQueryData<MonthDeductions>(deductionsKey);
+    if (!previous) return previous;
+    queryClient.setQueryData<MonthDeductions>(deductionsKey, {
+      ...previous,
+      lists: previous.lists.map((l) => (l.id === listId ? { ...l, ...listPatch } : l)),
+      cells: Object.fromEntries(
+        Object.entries(previous.cells).map(([key, byList]) => [
+          key,
+          byList[listId] ? { ...byList, [listId]: cellPatch(byList[listId], key) } : byList,
+        ]),
+      ),
+    });
+    return previous;
+  };
+
   const handleApplyDeduction = async (listId: string, percent: number | null) => {
+    const rowKeys = (summaryQuery.data?.rows ?? []).map((r) => r.key);
+    const inMonth = new Set(rowKeys);
+    const previous = patchList(listId, { applied: true, percent }, (cell, key) => {
+      if (cell.isManual) return cell;
+      const auto = inMonth.has(key) ? autoDeduction(cell.remainingBefore, percent) : 0;
+      return { ...cell, amount: auto > 0 ? auto : null, isManual: false };
+    });
     try {
       await applyDeductionFn({
-        data: {
-          listId,
-          month: Number(month),
-          year: Number(year),
-          percent,
-          rowKeys: (summaryQuery.data?.rows ?? []).map((r) => r.key),
-        },
+        data: { listId, month: Number(month), year: Number(year), percent, rowKeys },
       });
-      toast.success(t("invoices.deductionAppliedToast"));
-      await refreshDeductions();
+      toast.success(
+        t(percent === 0 ? "invoices.deductionPreviewToast" : "invoices.deductionAppliedToast"),
+      );
+      if (previous) markDeductionsStale();
+      else await refreshDeductions();
     } catch (err) {
+      if (previous) queryClient.setQueryData(deductionsKey, previous);
       toast.error(errText(err, t("invoices.toastCellSaveFailed")));
     }
   };
 
   const handleRemoveDeduction = async (listId: string) => {
+    const previous = patchList(listId, { applied: false, percent: null }, (cell) => ({
+      ...cell,
+      amount: null,
+      isManual: false,
+      waived: 0,
+      transferred: 0,
+    }));
     try {
       await removeDeductionFn({ data: { listId, month: Number(month), year: Number(year) } });
-      await refreshDeductions();
+      if (previous) markDeductionsStale();
+      else await refreshDeductions();
     } catch (err) {
+      if (previous) queryClient.setQueryData(deductionsKey, previous);
       toast.error(errText(err, t("invoices.toastCellSaveFailed")));
     }
   };
@@ -491,13 +759,42 @@ export function MonthlySummaryView({
   const [addColumnOpen, setAddColumnOpen] = useState(false);
   const [fillColumn, setFillColumn] = useState<MonthlySummaryManualColumn | null>(null);
   const [deletingColumn, setDeletingColumn] = useState<MonthlySummaryManualColumn | null>(null);
+  const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
+  const areaOk = (r: { area: string | null }) =>
+    areaFilter.size === 0 || areaFilter.has(r.area?.trim() || "");
+
+  // Shown/hidden columns and computed columns — read after mount (the page
+  // is also rendered on the server, where there's no localStorage).
+  const [view, setView] = useState<SalaryViewSettings>({ hidden: [], computed: [] });
+  useEffect(() => {
+    setView(loadViewSettings(companyId));
+  }, [companyId]);
+  const updateView = (fn: (prev: SalaryViewSettings) => SalaryViewSettings) =>
+    setView((prev) => {
+      const next = fn(prev);
+      saveViewSettings(companyId, next);
+      return next;
+    });
+  const hiddenSet = useMemo(() => new Set(view.hidden), [view.hidden]);
+  const shown = (ref: string) => !hiddenSet.has(ref);
+  const toggleShown = (ref: string, show: boolean) =>
+    updateView((prev) => ({
+      ...prev,
+      hidden: show ? prev.hidden.filter((h) => h !== ref) : [...new Set([...prev.hidden, ref])],
+    }));
+  const [computedDialog, setComputedDialog] = useState<{
+    open: boolean;
+    column: ComputedColumn | null;
+  }>({ open: false, column: null });
 
   // "For everyone" means every rider currently in the summary (minus any
   // excluded from view); "selected" means the ticked rows.
   const targetRowKeys = (scope: FillScope): string[] =>
     scope === "selected"
       ? [...selectedRows]
-      : (summaryQuery.data?.rows ?? []).filter((r) => !excludedRows.has(r.key)).map((r) => r.key);
+      : (summaryQuery.data?.rows ?? [])
+          .filter((r) => !excludedRows.has(r.key) && areaOk(r))
+          .map((r) => r.key);
 
   const parseAmount = (value: string): number | null => {
     if (value === "") return null;
@@ -654,12 +951,47 @@ export function MonthlySummaryView({
     });
   }, [summaryQuery.data?.rows, deductionsQuery.data?.cells, appliedLists]);
 
+  // One part of a computed column, by name (see SalaryViewSettings).
+  const partValue = (r: SalaryRow, ref: string): number => {
+    const data = summaryQuery.data;
+    if (!data) return 0;
+    if (ref === "gross") return r.grandTotal;
+    if (ref === "net") return r.net;
+    if (ref.startsWith("inv:")) {
+      const name = ref.slice(4);
+      return data.invoices
+        .filter((i) => i.name === name)
+        .reduce((sum, i) => sum + (r.totalsByInvoice[i.id] ?? 0), 0);
+    }
+    if (ref.startsWith("sc:")) {
+      const name = ref.slice(3);
+      return data.summaryColumns
+        .filter((c) => c.columnName === name)
+        .reduce((sum, c) => sum + (r.summaryValues[c.id] ?? 0), 0);
+    }
+    if (ref.startsWith("ded:")) return r.deductions[ref.slice(4)]?.amount ?? 0;
+    if (ref.startsWith("ex:")) {
+      const [invoiceName, columnName] = ref.slice(3).split("::");
+      return data.invoices
+        .filter((i) => i.name === invoiceName)
+        .reduce((sum, i) => sum + toNumber(r.dataByInvoice[i.id]?.[columnName]), 0);
+    }
+    return 0;
+  };
+  const computedValue = (r: SalaryRow, col: ComputedColumn) =>
+    round2(col.parts.reduce((sum, p) => sum + p.sign * partValue(r, p.ref), 0));
+
   const sortValue = (r: SalaryRow, key: string): unknown => {
     if (key === "name") return r.riderName ?? r.matchedKey;
     if (key === "net") return r.net;
     if (key.startsWith("inv:")) return r.totalsByInvoice[key.slice(4)];
     if (key.startsWith("sc:")) return r.summaryValues[key.slice(3)];
     if (key.startsWith("ded:")) return r.deductions[key.slice(4)]?.amount;
+    if (key === "gross") return r.grandTotal;
+    if (key.startsWith("cmp:")) {
+      const col = view.computed.find((c) => c.id === key.slice(4));
+      return col ? computedValue(r, col) : null;
+    }
     if (key.startsWith("ex:")) {
       const [invoiceId, columnName] = key.slice(3).split("::");
       return r.dataByInvoice[invoiceId]?.[columnName];
@@ -668,7 +1000,7 @@ export function MonthlySummaryView({
   };
 
   const visibleRows = useMemo(() => {
-    let rows = salaryRows.filter((r) => !excludedRows.has(r.key));
+    let rows = salaryRows.filter((r) => !excludedRows.has(r.key) && areaOk(r));
     if (negativeOnly) rows = rows.filter((r) => r.net < 0);
     const q = search.trim().toLowerCase();
     if (q) {
@@ -681,7 +1013,16 @@ export function MonthlySummaryView({
       );
     }
     return sortRows(rows, sort, sortValue);
-  }, [salaryRows, excludedRows, negativeOnly, search, sort]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [salaryRows, excludedRows, negativeOnly, search, sort, areaFilter, view.computed]);
+
+  const areas = useMemo(
+    () =>
+      [...new Set(salaryRows.map((r) => r.area?.trim()).filter((a): a is string => !!a))].sort(
+        (a, b) => a.localeCompare(b, "ar"),
+      ),
+    [salaryRows],
+  );
 
   const negativeCount = useMemo(() => salaryRows.filter((r) => r.net < 0).length, [salaryRows]);
 
@@ -710,6 +1051,8 @@ export function MonthlySummaryView({
       for (const l of debtModeLists) {
         const c = r.deductions[l.id];
         if (!c) continue;
+        // "Totals only": nothing decided for this rider yet — nothing moves.
+        if (isPreviewList(l) && c.amount === null) continue;
         const left = round2(c.remainingBefore - (c.amount ?? 0) - c.waived);
         if (left > 0) {
           desiredTransfers.set(c.rowId, left);
@@ -845,23 +1188,397 @@ export function MonthlySummaryView({
     });
   }, [summaryQuery.data, extraColumns]);
 
+  const shownComputed = view.computed.filter((c) => shown(`cmp:${c.id}`));
+  const hiddenCount = view.hidden.length;
+
+  // Everything a computed column can add up, by name.
+  const computedOptions = useMemo(() => {
+    const data = summaryQuery.data;
+    const out: { ref: string; label: string; defaultSign: 1 | -1 }[] = [];
+    const seen = new Set<string>();
+    const push = (ref: string, label: string, defaultSign: 1 | -1) => {
+      if (seen.has(ref)) return;
+      seen.add(ref);
+      out.push({ ref, label, defaultSign });
+    };
+    for (const i of data?.invoices ?? []) push(`inv:${i.name}`, i.name, 1);
+    for (const c of data?.summaryColumns ?? [])
+      push(
+        `sc:${c.columnName}`,
+        `${c.columnName} (${roleSign(c.role)})`,
+        c.role === "deduction" ? -1 : 1,
+      );
+    for (const l of deductionsQuery.data?.lists ?? []) push(`ded:${l.id}`, `${l.name} (−)`, -1);
+    push("gross", t("invoices.grossSalaryLabel"), 1);
+    push("net", t("invoices.netSalaryLabel"), 1);
+    for (const c of data?.availableColumns ?? [])
+      push(`ex:${c.invoiceName}::${c.columnName}`, `${c.invoiceName} — ${c.columnName}`, 1);
+    return out;
+  }, [summaryQuery.data, deductionsQuery.data?.lists, t]);
+
+  const saveComputed = (col: ComputedColumn, hideOthers: boolean) => {
+    updateView((prev) => {
+      const computed = prev.computed.some((c) => c.id === col.id)
+        ? prev.computed.map((c) => (c.id === col.id ? col : c))
+        : [...prev.computed, col];
+      if (!hideOthers)
+        return { ...prev, computed, hidden: prev.hidden.filter((h) => h !== `cmp:${col.id}`) };
+      const data = summaryQuery.data;
+      const hidden = [
+        ...(data?.invoices ?? []).map((i) => `inv:${i.name}`),
+        ...(data?.summaryColumns ?? []).map((c) => `sc:${c.columnName}`),
+        ...(deductionsQuery.data?.lists ?? []).map((l) => `ded:${l.id}`),
+        "gross",
+        "net",
+        ...computed.filter((c) => c.id !== col.id).map((c) => `cmp:${c.id}`),
+      ];
+      return { computed, hidden: [...new Set(hidden)] };
+    });
+    if (hideOthers) setExtraColumns(new Set());
+  };
+  const deleteComputed = (id: string) =>
+    updateView((prev) => ({
+      computed: prev.computed.filter((c) => c.id !== id),
+      hidden: prev.hidden.filter((h) => h !== `cmp:${id}`),
+    }));
+
+  // One rider's cell in an applied deduction list's column.
+  const deductionCell = (r: SalaryRow, dl: (typeof appliedLists)[number]) => {
+    const cell = r.deductions[dl.id];
+    return (
+      <TableCell className="p-1">
+        {cell && cell.waived > 0 ? (
+          <div className="flex items-center gap-1 px-1 text-[11px] whitespace-nowrap text-muted-foreground">
+            <span className="line-through" dir="ltr">
+              {cell.waived.toLocaleString()}
+            </span>
+            <span>{t("invoices.waivedBadge")}</span>
+            {canEdit && (
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="h-6 w-6"
+                title={t("invoices.undoWaive")}
+                onClick={() => void handleWaive(cell.rowId, false)}
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </Button>
+            )}
+          </div>
+        ) : cell ? (
+          <>
+            <div className="flex items-center gap-0.5">
+              <NumberEditCell
+                key={`${cell.rowId}:${cell.amount ?? ""}:${cell.isManual}`}
+                initial={cell.amount}
+                canEdit={canEdit}
+                // A cleared cell means nothing is taken
+                // this month (0) — "back to automatic"
+                // is its own button below.
+                onSave={(value) => handleDeductionSave(cell.rowId, value ?? 0)}
+              />
+              {canEdit && cell.isManual && (
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="h-6 w-6 shrink-0 text-muted-foreground hover:text-primary"
+                  title={t("invoices.deductionBackToAuto")}
+                  onClick={() => void handleDeductionSave(cell.rowId, null).catch(() => undefined)}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </Button>
+              )}
+              {canEdit && dl.kind === "custom" && (
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="h-6 w-6 shrink-0 text-muted-foreground hover:text-destructive"
+                  title={t("invoices.waiveDeduction")}
+                  onClick={() => void handleWaive(cell.rowId, true)}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
+            <div className="text-[10px] whitespace-nowrap text-muted-foreground">
+              {t("invoices.deductionOwedShort")}{" "}
+              <span dir="ltr" className="font-semibold text-foreground">
+                {round2(cell.remainingBefore).toLocaleString()}
+              </span>
+              {" · "}
+              {t("invoices.deductionRemainingShort")}{" "}
+              <span dir="ltr">
+                {round2(cell.remainingBefore - (cell.amount ?? 0)).toLocaleString()}
+              </span>
+              {dl.leftoverTo === "debt" &&
+                !(isPreviewList(dl) && cell.amount === null) &&
+                cell.remainingBefore - (cell.amount ?? 0) > 0.005 &&
+                ` ← ${t("invoices.leftoverToDebtShort")}`}
+              {cell.isManual && ` · ${t("invoices.manualBadge")}`}
+            </div>
+          </>
+        ) : (
+          <span className="px-2 text-xs text-muted-foreground">—</span>
+        )}
+      </TableCell>
+    );
+  };
+
+  // Every column of the salary table, in order. Order: invoices, the
+  // invoices' own columns picked from the menu, the month's manual
+  // columns, the total before company deductions, the deductions, then the
+  // net — so the row reads total → minus deductions → what's paid. A
+  // computed column sits right after the LAST column it adds up (even if
+  // that one is hidden); one that uses nothing in this month goes at the end.
+  type TableColumn = {
+    key: string;
+    head: ReactNode;
+    cell: (r: SalaryRow) => ReactNode;
+    // The column's heading and value in the Excel export.
+    label: string;
+    value: (r: SalaryRow) => unknown;
+  };
+  const tableColumns = ((): TableColumn[] => {
+    const data = summaryQuery.data;
+    if (!data) return [];
+    type Slot = TableColumn & { ref: string; shown: boolean };
+    const slots: Slot[] = [];
+    for (const inv of data.invoices)
+      slots.push({
+        ref: `inv:${inv.name}`,
+        shown: shown(`inv:${inv.name}`),
+        key: `inv:${inv.id}`,
+        label: inv.name,
+        value: (r) => r.totalsByInvoice[inv.id] ?? "",
+        head: (
+          <TableHead className={STICKY_HEAD}>
+            <SortButton sortKey={`inv:${inv.id}`} sort={sort} onSort={onSort}>
+              {inv.name}
+            </SortButton>
+          </TableHead>
+        ),
+        cell: (r) => (
+          <TableCell dir="ltr" className="text-xs whitespace-nowrap">
+            {(r.totalsByInvoice[inv.id] ?? 0).toLocaleString()}
+          </TableCell>
+        ),
+      });
+    for (const ec of extraColumnList)
+      slots.push({
+        ref: `ex:${ec.invoiceName}::${ec.columnName}`,
+        shown: true,
+        key: `ex:${ec.key}`,
+        label: `${ec.invoiceName} — ${ec.columnName}`,
+        value: (r) => r.dataByInvoice[ec.invoiceId]?.[ec.columnName] ?? "",
+        head: (
+          <TableHead className={STICKY_HEAD}>
+            <SortButton sortKey={`ex:${ec.key}`} sort={sort} onSort={onSort}>
+              {ec.invoiceName} — {ec.columnName}
+            </SortButton>
+          </TableHead>
+        ),
+        cell: (r) => (
+          <TableCell className="text-xs whitespace-nowrap">
+            {String(r.dataByInvoice[ec.invoiceId]?.[ec.columnName] ?? "")}
+          </TableCell>
+        ),
+      });
+    for (const sc of data.summaryColumns)
+      slots.push({
+        ref: `sc:${sc.columnName}`,
+        shown: shown(`sc:${sc.columnName}`),
+        key: `sc:${sc.id}`,
+        label: `${sc.columnName} (${roleSign(sc.role)})`,
+        value: (r) => r.summaryValues[sc.id] ?? "",
+        head: (
+          <TableHead className={STICKY_HEAD}>
+            <div className="flex items-center gap-1">
+              <SortButton sortKey={`sc:${sc.id}`} sort={sort} onSort={onSort}>
+                {sc.columnName}
+                <span className={sc.role === "deduction" ? "text-destructive" : "text-emerald-600"}>
+                  ({roleSign(sc.role)})
+                </span>
+              </SortButton>
+              {canEdit && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button size="icon" variant="ghost" className="h-6 w-6">
+                      <MoreVertical className="h-3.5 w-3.5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onClick={() => setFillColumn(sc)}>
+                      <Pencil className="h-3.5 w-3.5" />
+                      {t("invoices.fillColumnButton")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => handleSummaryRoleToggle(sc)}>
+                      {sc.role === "addition"
+                        ? t("invoices.switchToDeduction")
+                        : t("invoices.switchToAddition")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => setDeletingColumn(sc)}
+                      className="text-destructive focus:text-destructive"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {t("admin.delete")}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
+            {sc.note && (
+              <div className="text-[10px] font-normal text-muted-foreground">{sc.note}</div>
+            )}
+          </TableHead>
+        ),
+        cell: (r) => (
+          <TableCell className="p-1">
+            <SummaryValueCell
+              // Re-seeded whenever the saved value changes (a bulk fill, or
+              // another edit).
+              key={`${r.key}:${sc.id}:${r.summaryValues[sc.id] ?? ""}`}
+              initial={r.summaryValues[sc.id]}
+              canEdit={canEdit}
+              onSave={(value) => handleSummaryCellSave(sc.id, r.key, value)}
+            />
+          </TableCell>
+        ),
+      });
+    if (appliedLists.length > 0)
+      slots.push({
+        ref: "gross",
+        shown: shown("gross"),
+        key: "gross",
+        label: t("invoices.grossSalaryLabel"),
+        value: (r) => r.grandTotal,
+        head: (
+          <TableHead className={STICKY_HEAD}>
+            <SortButton sortKey="gross" sort={sort} onSort={onSort}>
+              {t("invoices.grossSalaryLabel")}
+            </SortButton>
+          </TableHead>
+        ),
+        cell: (r) => (
+          <TableCell className="text-xs font-semibold whitespace-nowrap" dir="ltr">
+            {r.grandTotal.toLocaleString()}
+          </TableCell>
+        ),
+      });
+    for (const dl of appliedLists)
+      slots.push({
+        ref: `ded:${dl.id}`,
+        shown: shown(`ded:${dl.id}`),
+        key: `ded:${dl.id}`,
+        label: `${dl.name} (−)`,
+        value: (r) => r.deductions[dl.id]?.amount ?? "",
+        head: (
+          <TableHead className={STICKY_HEAD}>
+            <SortButton sortKey={`ded:${dl.id}`} sort={sort} onSort={onSort}>
+              {dl.name}
+              <span className="text-destructive">(−)</span>
+              {dl.percent !== null && dl.percent !== 0 && (
+                <span className="font-normal text-muted-foreground">{dl.percent}%</span>
+              )}
+            </SortButton>
+          </TableHead>
+        ),
+        cell: (r) => deductionCell(r, dl),
+      });
+    slots.push({
+      ref: "net",
+      shown: shown("net"),
+      key: "net",
+      label: t("invoices.netSalaryLabel"),
+      value: (r) => r.net,
+      head: (
+        <TableHead className={STICKY_HEAD}>
+          <SortButton sortKey="net" sort={sort} onSort={onSort}>
+            {t("invoices.netSalaryLabel")}
+          </SortButton>
+        </TableHead>
+      ),
+      cell: (r) => (
+        <TableCell
+          className={`text-xs font-bold whitespace-nowrap ${r.net < 0 ? "text-destructive" : ""}`}
+          dir="ltr"
+        >
+          {r.net.toLocaleString()}
+          {r.net < 0 && deductionsQuery.data?.carryovers[r.key] !== undefined && (
+            <div className="text-[10px] font-normal text-amber-700 dark:text-amber-500">
+              {t("invoices.recordedAsDebt")}
+            </div>
+          )}
+        </TableCell>
+      ),
+    });
+
+    const computedCol = (c: ComputedColumn): TableColumn => ({
+      key: `cmp:${c.id}`,
+      label: c.name,
+      value: (r) => computedValue(r, c),
+      head: (
+        <TableHead className={STICKY_HEAD}>
+          <div className="flex items-center gap-1">
+            <SortButton sortKey={`cmp:${c.id}`} sort={sort} onSort={onSort}>
+              <Sigma className="h-3 w-3 text-primary" />
+              {c.name}
+            </SortButton>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-6 w-6"
+              title={t("invoices.computedEdit")}
+              onClick={() => setComputedDialog({ open: true, column: c })}
+            >
+              <Pencil className="h-3 w-3" />
+            </Button>
+          </div>
+        </TableHead>
+      ),
+      cell: (r: SalaryRow) => {
+        const v = computedValue(r, c);
+        return (
+          <TableCell
+            dir="ltr"
+            className={`bg-primary/5 text-xs font-semibold whitespace-nowrap ${v < 0 ? "text-destructive" : ""}`}
+          >
+            {v.toLocaleString()}
+          </TableCell>
+        );
+      },
+    });
+
+    // Where each computed column goes: after its last part's slot.
+    const anchored = new Map<number, ComputedColumn[]>();
+    const atEnd: ComputedColumn[] = [];
+    for (const c of shownComputed) {
+      const refs = new Set(c.parts.map((p) => p.ref));
+      let at = -1;
+      slots.forEach((sl, i) => {
+        if (refs.has(sl.ref)) at = i;
+      });
+      if (at < 0) atEnd.push(c);
+      else anchored.set(at, [...(anchored.get(at) ?? []), c]);
+    }
+    const out: TableColumn[] = [];
+    slots.forEach((sl, i) => {
+      if (sl.shown) out.push(sl);
+      for (const c of anchored.get(i) ?? []) out.push(computedCol(c));
+    });
+    for (const c of atEnd) out.push(computedCol(c));
+    return out;
+  })();
+
   const handleExport = async () => {
     const data = summaryQuery.data;
     if (!data) return;
     const summaryRows = visibleRows.map((r) => {
       const middle: Record<string, unknown> = {};
-      for (const inv of data.invoices) middle[inv.name] = r.totalsByInvoice[inv.id] ?? "";
-      for (const ec of extraColumnList) {
-        middle[`${ec.invoiceName} — ${ec.columnName}`] =
-          r.dataByInvoice[ec.invoiceId]?.[ec.columnName] ?? "";
-      }
-      for (const sc of data.summaryColumns) {
-        middle[`${sc.columnName} (${roleSign(sc.role)})`] = r.summaryValues[sc.id] ?? "";
-      }
-      for (const dl of appliedLists) {
-        middle[`${dl.name} (−)`] = r.deductions[dl.id]?.amount ?? "";
-      }
-      middle[t("invoices.netSalaryLabel")] = r.net;
+      for (const c of tableColumns) middle[c.label] = c.value(r);
       if (notes[r.key]) middle[t("invoices.noteTitle")] = notes[r.key];
       return buildExportRow(
         {
@@ -990,6 +1707,7 @@ export function MonthlySummaryView({
                         list={l}
                         canEdit={canEdit}
                         onApply={(p) => handleApplyDeduction(l.id, p)}
+                        onPreview={() => handleApplyDeduction(l.id, 0)}
                         onRemove={() => handleRemoveDeduction(l.id)}
                         t={t}
                       />
@@ -1029,14 +1747,149 @@ export function MonthlySummaryView({
                         </Badge>
                       )}
                     </Label>
+                    {areas.length > 0 && (
+                      <AreaFilterPicker
+                        areas={areas}
+                        selected={areaFilter}
+                        onChange={setAreaFilter}
+                        t={t}
+                      />
+                    )}
+                    {showUserFilter && (
+                      <UserFilterPicker
+                        onPickAreas={(a) => setAreaFilter(a ? new Set(a) : new Set())}
+                        t={t}
+                      />
+                    )}
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button size="sm" variant="outline" className="gap-1.5">
                           <Columns3 className="h-3.5 w-3.5" />
-                          {t("invoices.extraColumnsButton")}
+                          {t("invoices.columnsButton")}
+                          {hiddenCount > 0 && (
+                            <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                              −{hiddenCount}
+                            </Badge>
+                          )}
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
+                      <DropdownMenuContent
+                        align="end"
+                        className="max-h-[70vh] w-72 overflow-y-auto"
+                      >
+                        {hiddenCount > 0 && (
+                          <>
+                            <DropdownMenuItem
+                              onSelect={(e) => e.preventDefault()}
+                              onClick={() => updateView((prev) => ({ ...prev, hidden: [] }))}
+                            >
+                              {t("invoices.columnsShowAll")}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                          </>
+                        )}
+                        <DropdownMenuLabel className="text-xs">
+                          {t("invoices.columnsInvoicesGroup")}
+                        </DropdownMenuLabel>
+                        {[...new Set(data.invoices.map((i) => i.name))].map((name) => (
+                          <DropdownMenuCheckboxItem
+                            key={`inv:${name}`}
+                            checked={shown(`inv:${name}`)}
+                            onSelect={(e) => e.preventDefault()}
+                            onCheckedChange={(v) => toggleShown(`inv:${name}`, !!v)}
+                          >
+                            {name}
+                          </DropdownMenuCheckboxItem>
+                        ))}
+                        {(data.summaryColumns.length > 0 || appliedLists.length > 0) && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuLabel className="text-xs">
+                              {t("invoices.columnsAdjustmentsGroup")}
+                            </DropdownMenuLabel>
+                            {[...new Set(data.summaryColumns.map((c) => c.columnName))].map(
+                              (name) => (
+                                <DropdownMenuCheckboxItem
+                                  key={`sc:${name}`}
+                                  checked={shown(`sc:${name}`)}
+                                  onSelect={(e) => e.preventDefault()}
+                                  onCheckedChange={(v) => toggleShown(`sc:${name}`, !!v)}
+                                >
+                                  {name}
+                                </DropdownMenuCheckboxItem>
+                              ),
+                            )}
+                            {appliedLists.map((l) => (
+                              <DropdownMenuCheckboxItem
+                                key={`ded:${l.id}`}
+                                checked={shown(`ded:${l.id}`)}
+                                onSelect={(e) => e.preventDefault()}
+                                onCheckedChange={(v) => toggleShown(`ded:${l.id}`, !!v)}
+                              >
+                                {l.name} (−)
+                              </DropdownMenuCheckboxItem>
+                            ))}
+                          </>
+                        )}
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel className="text-xs">
+                          {t("invoices.columnsTotalsGroup")}
+                        </DropdownMenuLabel>
+                        {appliedLists.length > 0 && (
+                          <DropdownMenuCheckboxItem
+                            checked={shown("gross")}
+                            onSelect={(e) => e.preventDefault()}
+                            onCheckedChange={(v) => toggleShown("gross", !!v)}
+                          >
+                            {t("invoices.grossSalaryLabel")}
+                          </DropdownMenuCheckboxItem>
+                        )}
+                        <DropdownMenuCheckboxItem
+                          checked={shown("net")}
+                          onSelect={(e) => e.preventDefault()}
+                          onCheckedChange={(v) => toggleShown("net", !!v)}
+                        >
+                          {t("invoices.netSalaryLabel")}
+                        </DropdownMenuCheckboxItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel className="text-xs">
+                          {t("invoices.columnsComputedGroup")}
+                        </DropdownMenuLabel>
+                        {view.computed.map((c) => (
+                          <div key={c.id} className="flex items-center">
+                            <DropdownMenuCheckboxItem
+                              className="flex-1"
+                              checked={shown(`cmp:${c.id}`)}
+                              onSelect={(e) => e.preventDefault()}
+                              onCheckedChange={(v) => toggleShown(`cmp:${c.id}`, !!v)}
+                            >
+                              {c.name}
+                            </DropdownMenuCheckboxItem>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7 shrink-0"
+                              title={t("invoices.computedEdit")}
+                              onClick={() => setComputedDialog({ open: true, column: c })}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        ))}
+                        <DropdownMenuItem
+                          onClick={() => setComputedDialog({ open: true, column: null })}
+                        >
+                          <Sigma className="h-3.5 w-3.5" />
+                          {t("invoices.computedAddButton")}
+                        </DropdownMenuItem>
+                        {data.availableColumns.length > 0 && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuLabel className="text-xs">
+                              {t("invoices.columnsExtraGroup")}
+                            </DropdownMenuLabel>
+                          </>
+                        )}
                         {data.availableColumns.map((c) => {
                           const key = `${c.invoiceId}::${c.columnName}`;
                           return (
@@ -1116,7 +1969,7 @@ export function MonthlySummaryView({
                     <p className="text-sm text-muted-foreground">{t("invoices.noRowsYet")}</p>
                   ) : (
                     <div className="max-h-[65vh] overflow-auto rounded-md border">
-                      <Table wrapperClassName="overflow-visible">
+                      <Table wrapperClassName="overflow-visible" className={GRID_TABLE}>
                         <TableHeader>
                           <TableRow>
                             <TableHead className={STICKY_CORNER_CHECK}>
@@ -1137,90 +1990,9 @@ export function MonthlySummaryView({
                                 {t("admin.riderNameLabel")}
                               </SortButton>
                             </TableHead>
-                            {data.invoices.map((inv) => (
-                              <TableHead key={inv.id} className={STICKY_HEAD}>
-                                <SortButton sortKey={`inv:${inv.id}`} sort={sort} onSort={onSort}>
-                                  {inv.name}
-                                </SortButton>
-                              </TableHead>
+                            {tableColumns.map((c) => (
+                              <Fragment key={c.key}>{c.head}</Fragment>
                             ))}
-                            {extraColumnList.map((ec) => (
-                              <TableHead key={ec.key} className={STICKY_HEAD}>
-                                <SortButton sortKey={`ex:${ec.key}`} sort={sort} onSort={onSort}>
-                                  {ec.invoiceName} — {ec.columnName}
-                                </SortButton>
-                              </TableHead>
-                            ))}
-                            {data.summaryColumns.map((sc) => (
-                              <TableHead key={sc.id} className={STICKY_HEAD}>
-                                <div className="flex items-center gap-1">
-                                  <SortButton sortKey={`sc:${sc.id}`} sort={sort} onSort={onSort}>
-                                    {sc.columnName}
-                                    <span
-                                      className={
-                                        sc.role === "deduction"
-                                          ? "text-destructive"
-                                          : "text-emerald-600"
-                                      }
-                                    >
-                                      ({roleSign(sc.role)})
-                                    </span>
-                                  </SortButton>
-                                  {canEdit && (
-                                    <DropdownMenu>
-                                      <DropdownMenuTrigger asChild>
-                                        <Button size="icon" variant="ghost" className="h-6 w-6">
-                                          <MoreVertical className="h-3.5 w-3.5" />
-                                        </Button>
-                                      </DropdownMenuTrigger>
-                                      <DropdownMenuContent align="end">
-                                        <DropdownMenuItem onClick={() => setFillColumn(sc)}>
-                                          <Pencil className="h-3.5 w-3.5" />
-                                          {t("invoices.fillColumnButton")}
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem
-                                          onClick={() => handleSummaryRoleToggle(sc)}
-                                        >
-                                          {sc.role === "addition"
-                                            ? t("invoices.switchToDeduction")
-                                            : t("invoices.switchToAddition")}
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem
-                                          onClick={() => setDeletingColumn(sc)}
-                                          className="text-destructive focus:text-destructive"
-                                        >
-                                          <Trash2 className="h-3.5 w-3.5" />
-                                          {t("admin.delete")}
-                                        </DropdownMenuItem>
-                                      </DropdownMenuContent>
-                                    </DropdownMenu>
-                                  )}
-                                </div>
-                                {sc.note && (
-                                  <div className="text-[10px] font-normal text-muted-foreground">
-                                    {sc.note}
-                                  </div>
-                                )}
-                              </TableHead>
-                            ))}
-                            {appliedLists.map((dl) => (
-                              <TableHead key={dl.id} className={STICKY_HEAD}>
-                                <SortButton sortKey={`ded:${dl.id}`} sort={sort} onSort={onSort}>
-                                  {dl.name}
-                                  <span className="text-destructive">(−)</span>
-                                  {dl.percent !== null && (
-                                    <span className="font-normal text-muted-foreground">
-                                      {dl.percent}%
-                                    </span>
-                                  )}
-                                </SortButton>
-                              </TableHead>
-                            ))}
-                            <TableHead className={STICKY_HEAD}>
-                              <SortButton sortKey="net" sort={sort} onSort={onSort}>
-                                {t("invoices.netSalaryLabel")}
-                              </SortButton>
-                            </TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
@@ -1233,7 +2005,7 @@ export function MonthlySummaryView({
                               <TableCell
                                 className={
                                   r.net < 0
-                                    ? STICKY_CHECK_COL.replace("bg-background", NEGATIVE_BG)
+                                    ? STICKY_CHECK_COL.replace("bg-background", NEGATIVE_STICKY_BG)
                                     : STICKY_CHECK_COL
                                 }
                               >
@@ -1252,7 +2024,7 @@ export function MonthlySummaryView({
                               <TableCell
                                 className={`${
                                   r.net < 0
-                                    ? STICKY_NAME_COL.replace("bg-background", NEGATIVE_BG)
+                                    ? STICKY_NAME_COL.replace("bg-background", NEGATIVE_STICKY_BG)
                                     : STICKY_NAME_COL
                                 } text-xs font-medium whitespace-nowrap`}
                               >
@@ -1275,129 +2047,9 @@ export function MonthlySummaryView({
                                   t={t}
                                 />
                               </TableCell>
-                              {data.invoices.map((inv) => (
-                                <TableCell
-                                  key={inv.id}
-                                  dir="ltr"
-                                  className="text-xs whitespace-nowrap"
-                                >
-                                  {(r.totalsByInvoice[inv.id] ?? 0).toLocaleString()}
-                                </TableCell>
+                              {tableColumns.map((c) => (
+                                <Fragment key={c.key}>{c.cell(r)}</Fragment>
                               ))}
-                              {extraColumnList.map((ec) => (
-                                <TableCell key={ec.key} className="text-xs whitespace-nowrap">
-                                  {String(r.dataByInvoice[ec.invoiceId]?.[ec.columnName] ?? "")}
-                                </TableCell>
-                              ))}
-                              {data.summaryColumns.map((sc) => (
-                                <TableCell key={sc.id} className="p-1">
-                                  <SummaryValueCell
-                                    // Re-seeded whenever the saved value
-                                    // changes (a bulk fill, or another edit).
-                                    key={`${r.key}:${sc.id}:${r.summaryValues[sc.id] ?? ""}`}
-                                    initial={r.summaryValues[sc.id]}
-                                    canEdit={canEdit}
-                                    onSave={(value) => handleSummaryCellSave(sc.id, r.key, value)}
-                                  />
-                                </TableCell>
-                              ))}
-                              {appliedLists.map((dl) => {
-                                const cell = r.deductions[dl.id];
-                                return (
-                                  <TableCell key={dl.id} className="p-1">
-                                    {cell && cell.waived > 0 ? (
-                                      <div className="flex items-center gap-1 px-1 text-[11px] whitespace-nowrap text-muted-foreground">
-                                        <span className="line-through" dir="ltr">
-                                          {cell.waived.toLocaleString()}
-                                        </span>
-                                        <span>{t("invoices.waivedBadge")}</span>
-                                        {canEdit && (
-                                          <Button
-                                            type="button"
-                                            size="icon"
-                                            variant="ghost"
-                                            className="h-6 w-6"
-                                            title={t("invoices.undoWaive")}
-                                            onClick={() => void handleWaive(cell.rowId, false)}
-                                          >
-                                            <Undo2 className="h-3.5 w-3.5" />
-                                          </Button>
-                                        )}
-                                      </div>
-                                    ) : cell ? (
-                                      <>
-                                        <div className="flex items-center gap-0.5">
-                                          <NumberEditCell
-                                            key={`${cell.rowId}:${cell.amount ?? ""}:${cell.isManual}`}
-                                            initial={cell.amount}
-                                            canEdit={canEdit}
-                                            // A cleared cell means nothing is taken
-                                            // this month (0) — "back to automatic"
-                                            // is its own button below.
-                                            onSave={(value) =>
-                                              handleDeductionSave(cell.rowId, value ?? 0)
-                                            }
-                                          />
-                                          {canEdit && cell.isManual && (
-                                            <Button
-                                              type="button"
-                                              size="icon"
-                                              variant="ghost"
-                                              className="h-6 w-6 shrink-0 text-muted-foreground hover:text-primary"
-                                              title={t("invoices.deductionBackToAuto")}
-                                              onClick={() =>
-                                                void handleDeductionSave(cell.rowId, null).catch(
-                                                  () => undefined,
-                                                )
-                                              }
-                                            >
-                                              <RotateCcw className="h-3.5 w-3.5" />
-                                            </Button>
-                                          )}
-                                          {canEdit && dl.kind === "custom" && (
-                                            <Button
-                                              type="button"
-                                              size="icon"
-                                              variant="ghost"
-                                              className="h-6 w-6 shrink-0 text-muted-foreground hover:text-destructive"
-                                              title={t("invoices.waiveDeduction")}
-                                              onClick={() => void handleWaive(cell.rowId, true)}
-                                            >
-                                              <X className="h-3.5 w-3.5" />
-                                            </Button>
-                                          )}
-                                        </div>
-                                        <div className="text-[10px] whitespace-nowrap text-muted-foreground">
-                                          {t("invoices.deductionRemainingShort")}{" "}
-                                          <span dir="ltr">
-                                            {round2(
-                                              cell.remainingBefore - (cell.amount ?? 0),
-                                            ).toLocaleString()}
-                                          </span>
-                                          {dl.leftoverTo === "debt" &&
-                                            cell.remainingBefore - (cell.amount ?? 0) > 0.005 &&
-                                            ` ← ${t("invoices.leftoverToDebtShort")}`}
-                                          {cell.isManual && ` · ${t("invoices.manualBadge")}`}
-                                        </div>
-                                      </>
-                                    ) : (
-                                      <span className="px-2 text-xs text-muted-foreground">—</span>
-                                    )}
-                                  </TableCell>
-                                );
-                              })}
-                              <TableCell
-                                className={`text-xs font-bold whitespace-nowrap ${r.net < 0 ? "text-destructive" : ""}`}
-                                dir="ltr"
-                              >
-                                {r.net.toLocaleString()}
-                                {r.net < 0 &&
-                                  deductionsQuery.data?.carryovers[r.key] !== undefined && (
-                                    <div className="text-[10px] font-normal text-amber-700 dark:text-amber-500">
-                                      {t("invoices.recordedAsDebt")}
-                                    </div>
-                                  )}
-                              </TableCell>
                             </TableRow>
                           ))}
                         </TableBody>
@@ -1417,6 +2069,16 @@ export function MonthlySummaryView({
         onSubmit={handleAddSummaryColumn}
         selectedCount={selectedRows.size}
         allowIgnore={false}
+        t={t}
+      />
+
+      <ComputedColumnDialog
+        open={computedDialog.open}
+        initial={computedDialog.column}
+        options={computedOptions}
+        onOpenChange={(open) => setComputedDialog((d) => ({ ...d, open }))}
+        onSave={saveComputed}
+        onDelete={deleteComputed}
         t={t}
       />
 
