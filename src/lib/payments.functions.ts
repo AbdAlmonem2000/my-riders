@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -39,7 +40,7 @@ export const listCompaniesForPayments = createServerFn({ method: "GET" })
 // being tracked as its own state.
 export const listCompanyPayments = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ year: z.number().int() }).parse(d))
+  .inputValidator(zodInput(z.object({ year: z.number().int() })))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
     return fetchAllRows<{
@@ -76,7 +77,7 @@ const MarkPaidInput = z.object({
 
 export const markCompanyPaid = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => MarkPaidInput.parse(d))
+  .inputValidator(zodInput(MarkPaidInput))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
 
@@ -119,7 +120,7 @@ const UnmarkPaidInput = z.object({
 
 export const unmarkCompanyPaid = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => UnmarkPaidInput.parse(d))
+  .inputValidator(zodInput(UnmarkPaidInput))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
 
@@ -155,7 +156,7 @@ const ReceiptUrlInput = z.object({
 
 export const getPaymentReceiptUrl = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => ReceiptUrlInput.parse(d))
+  .inputValidator(zodInput(ReceiptUrlInput))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
 
@@ -201,7 +202,7 @@ const UpdatePaymentPlanInput = z.object({
 
 export const updateCompanyPaymentPlan = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => UpdatePaymentPlanInput.parse(d))
+  .inputValidator(zodInput(UpdatePaymentPlanInput))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
 

@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -53,16 +54,16 @@ interface PushContent {
 // where to resume (`after`), or null when everyone has been reached.
 export const dispatchRiderPush = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         source: z.enum(["notification", "report", "letter"]),
         id: z.string().uuid(),
         after: z.string().uuid().nullable(),
         // For reports: the upload merged into an existing month's report.
         updated: z.boolean().optional(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;

@@ -130,10 +130,9 @@ interface CardDocRow {
 // Either the one fixed "operating_card" (or the legacy "operating_card_extra")
 // slot, or a custom "كرت تشغيل <name>" family — the same shape the server's
 // mutation functions expect, see operating-cards.functions.ts.
-interface CardTarget {
-  docType: "operating_card" | "operating_card_extra" | null;
-  label: string | null;
-}
+type CardTarget =
+  | { docType: "operating_card" | "operating_card_extra"; label: null }
+  | { docType: null; label: string };
 
 function groupTarget(group: CardGroup): CardTarget {
   return group.label

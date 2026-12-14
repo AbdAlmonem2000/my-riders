@@ -451,20 +451,33 @@ function AdminLayout() {
   // overdue. Also feeds the configurable-lead-time alert bell below (same
   // rows, a different threshold: the bell includes "expiring soon" too, on
   // each user's own lead time).
+  const documentsAccess = adminCheck.data?.documentsAccess ?? "none";
+  const expiryNotifyDays = adminCheck.data?.expiryNotifyDays ?? 30;
+  // Only documents expiring within the alert window (or already expired)
+  // matter here — the bell and the badge. This runs on every admin page, so
+  // it asks the database for just those (with the rider's name joined in)
+  // instead of every dated document plus the whole roster.
+  const expiryCutoff = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + Math.max(0, expiryNotifyDays) + 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }, [expiryNotifyDays]);
   const expiringDocsQuery = useQuery({
-    queryKey: ["rider-documents-expiring"],
+    queryKey: ["rider-documents-expiring", expiryCutoff],
     queryFn: () =>
-      // No cap at all here relied purely on PostgREST's own default row
-      // limit — this runs on every admin page, for every document (not
-      // just ones with an expiry), so it's the single riskiest unpaginated
-      // query in the app for a company with a large roster.
-      fetchAllRows(({ from, to }) =>
+      fetchAllRows<{
+        id: string;
+        rider_id: string;
+        doc_type: string;
+        expiry_date: string | null;
+        label: string | null;
+        riders: { rider_name: string | null } | null;
+      }>(({ from, to }) =>
         supabase
           .from("rider_documents")
-          .select("id, rider_id, doc_type, expiry_date, label")
-          // Only dated documents can be expired/expiring — skipping the rest
-          // keeps this every-page query small.
+          .select("id, rider_id, doc_type, expiry_date, label, riders(rider_name)")
           .not("expiry_date", "is", null)
+          .lte("expiry_date", expiryCutoff)
           .order("id", { ascending: true })
           .range(from, to),
       ),
@@ -479,27 +492,7 @@ function AdminLayout() {
     [expiringDocsQuery.data],
   );
 
-  const documentsAccess = adminCheck.data?.documentsAccess ?? "none";
-  const expiryAlertRidersQuery = useQuery({
-    queryKey: ["expiry-alerts-riders"],
-    queryFn: () =>
-      // Same silent-truncation risk as the query above — runs on every
-      // admin page.
-      fetchAllRows<{ id: string; rider_name: string | null }>(({ from, to }) =>
-        supabase
-          .from("riders")
-          .select("id, rider_name")
-          .order("id", { ascending: true })
-          .range(from, to),
-      ),
-    enabled: documentsAccess !== "none",
-    refetchInterval: 5 * 60_000,
-  });
-  const expiryNotifyDays = adminCheck.data?.expiryNotifyDays ?? 30;
   const expiryAlerts = useMemo<ExpiryAlertItem[]>(() => {
-    const riderNameById = new Map(
-      (expiryAlertRidersQuery.data ?? []).map((r) => [r.id, r.rider_name]),
-    );
     return (expiringDocsQuery.data ?? [])
       .filter((d) => docTypeNeedsExpiry(d.doc_type))
       .map((d) => ({ ...d, daysLeft: computeDocStatus(d.expiry_date).daysLeft }))
@@ -509,7 +502,7 @@ function AdminLayout() {
       )
       .sort((a, b) => a.daysLeft - b.daysLeft)
       .map((d) => {
-        const riderName = riderNameById.get(d.rider_id) || "—";
+        const riderName = d.riders?.rider_name || "—";
         const docLabel = isCustomDocType(d.doc_type)
           ? (d.label ?? "")
           : t(`documents.type.${d.doc_type}` as TranslationKey);
@@ -520,7 +513,7 @@ function AdminLayout() {
           daysLeft: d.daysLeft,
         };
       });
-  }, [expiringDocsQuery.data, expiryAlertRidersQuery.data, expiryNotifyDays, t]);
+  }, [expiringDocsQuery.data, expiryNotifyDays, t]);
 
   // Same idea, for the company's own official documents (commercial
   // register, tax certificate, ...) — badges the Company Profile nav item.

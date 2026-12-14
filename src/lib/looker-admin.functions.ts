@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -36,7 +37,7 @@ function randomSuffix() {
 // wipes the password from the table).
 export const provisionLookerBot = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ companyId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ companyId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -109,7 +110,7 @@ export const provisionLookerBot = createServerFn({ method: "POST" })
 // Removing a company from the page also deletes its pull account.
 export const removeLookerCompany = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ companyId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ companyId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");

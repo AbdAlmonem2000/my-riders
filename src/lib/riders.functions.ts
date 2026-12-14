@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -171,7 +172,7 @@ async function resolveRidersCompany(
 
 export const uploadRoster = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => RosterInput.parse(d))
+  .inputValidator(zodInput(RosterInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveActiveCompany(supabase, userId);
@@ -415,9 +416,7 @@ export const getRosterDownloadUrl = createServerFn({ method: "GET" })
 // password. Hashing happens in the SECURITY DEFINER RPC.
 export const setRiderPassword = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ riderId: z.string().uuid(), password: z.string().max(200) }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ riderId: z.string().uuid(), password: z.string().max(200) })))
   .handler(async ({ data, context }) => {
     const { supabase } = context;
     const { error } = await supabase.rpc("admin_set_rider_password", {
@@ -431,9 +430,7 @@ export const setRiderPassword = createServerFn({ method: "POST" })
 // Block / unblock one rider from looking up or viewing their reports.
 export const setRiderBlocked = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ riderId: z.string().uuid(), blocked: z.boolean() }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ riderId: z.string().uuid(), blocked: z.boolean() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveRidersCompany(supabase, userId, { requireBlock: true });
@@ -454,8 +451,8 @@ export const setRiderBlocked = createServerFn({ method: "POST" })
 // the riders page's "select several, then act" bulk toolbar.
 export const bulkSetRidersBlocked = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ riderIds: z.array(z.string().uuid()).min(1), blocked: z.boolean() }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ riderIds: z.array(z.string().uuid()).min(1), blocked: z.boolean() })),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -470,27 +467,52 @@ export const bulkSetRidersBlocked = createServerFn({ method: "POST" })
     return { updated: updated?.length ?? 0 };
   });
 
+// Riders (other than `exceptId`) already using this Iqama number / ID —
+// looked up directly instead of reading the whole roster, which was slow and
+// stopped at 1000 riders (so a duplicate past that wasn't caught).
+async function findIdentityClash(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  companyId: string,
+  iqama: string | null,
+  idNumber: string | null,
+  exceptId: string | null,
+): Promise<{ iqama: boolean; id: boolean }> {
+  const lookup = async (column: "iqama_number" | "id_number", value: string | null) => {
+    if (!value) return false;
+    let q = supabase
+      .from("riders")
+      .select("id")
+      .eq("company_id", companyId)
+      .is("deleted_at", null)
+      .eq(column, value);
+    if (exceptId) q = q.neq("id", exceptId);
+    const { data } = await q.limit(1);
+    return (data ?? []).length > 0;
+  };
+  const [iq, id] = await Promise.all([
+    lookup("iqama_number", iqama),
+    lookup("id_number", idNumber),
+  ]);
+  return { iqama: iq, id };
+}
+
 // Manually add one rider. It becomes an ordinary row in `riders`, so a
 // monthly report uploaded afterwards that carries the same Iqama/ID links to
 // it automatically via the same matching every other upload path uses.
 export const createRider = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => RiderFieldsInput.parse(d))
+  .inputValidator(zodInput(RiderFieldsInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveRidersCompany(supabase, userId, { requireCreate: true });
     const { iqama, idNumber, name, photo, area, extra } = normalizeRiderFields(data);
 
-    const { data: existingRaw } = await supabase
-      .from("riders")
-      .select("id, iqama_number, id_number, rider_name")
-      .eq("company_id", companyId)
-      .is("deleted_at", null);
-    const existing = (existingRaw ?? []) as RiderIdentity[];
-    if (iqama && existing.some((r) => r.iqama_number === iqama)) {
+    const clash = await findIdentityClash(supabase, companyId, iqama, idNumber, null);
+    if (clash.iqama) {
       throw new Error("مندوب بنفس رقم الإقامة موجود بالفعل — عدّل عليه بدل إضافته من جديد");
     }
-    if (idNumber && existing.some((r) => r.id_number === idNumber)) {
+    if (clash.id) {
       throw new Error("مندوب بنفس الـ ID موجود بالفعل — عدّل عليه بدل إضافته من جديد");
     }
 
@@ -526,7 +548,7 @@ export const createRider = createServerFn({ method: "POST" })
 // Manually edit one rider's identity/name/photo/extra fields.
 export const updateRider = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => RiderFieldsInput.extend({ riderId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(RiderFieldsInput.extend({ riderId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveRidersCompany(supabase, userId);
@@ -534,25 +556,23 @@ export const updateRider = createServerFn({ method: "POST" })
 
     // Catch a collision with a *different* rider before hitting the DB
     // constraint, so the error message is clear.
-    const { data: existingRaw } = await supabase
-      .from("riders")
-      .select("id, iqama_number, id_number, rider_name, photo_url")
-      .eq("company_id", companyId)
-      .is("deleted_at", null);
-    const previousPhoto =
-      ((existingRaw ?? []) as { id: string; photo_url: string | null }[]).find(
-        (r) => r.id === data.riderId,
-      )?.photo_url ?? null;
     // Only same-field collisions count here: an ID equal to another rider's
     // ID, or an Iqama equal to another rider's Iqama — not an ID that happens
     // to equal someone else's Iqama.
-    const others = ((existingRaw ?? []) as (RiderIdentity & { id: string })[]).filter(
-      (r) => r.id !== data.riderId,
-    );
-    if (iqama && others.some((r) => r.iqama_number === iqama)) {
+    const [clash, { data: current }] = await Promise.all([
+      findIdentityClash(supabase, companyId, iqama, idNumber, data.riderId),
+      supabase
+        .from("riders")
+        .select("photo_url")
+        .eq("id", data.riderId)
+        .eq("company_id", companyId)
+        .maybeSingle(),
+    ]);
+    const previousPhoto = (current?.photo_url as string | null | undefined) ?? null;
+    if (clash.iqama) {
       throw new Error("رقم الإقامة ده مستخدم بالفعل لمندوب تاني");
     }
-    if (idNumber && others.some((r) => r.id_number === idNumber)) {
+    if (clash.id) {
       throw new Error("الـ ID ده مستخدم بالفعل لمندوب تاني");
     }
 
@@ -581,13 +601,13 @@ export const updateRider = createServerFn({ method: "POST" })
 // it stays the same everywhere that photo is shown instead of resetting.
 export const updateRiderPhotoRotation = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         riderId: z.string().uuid(),
         rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -609,7 +629,7 @@ export const updateRiderPhotoRotation = createServerFn({ method: "POST" })
 // before deleting, so they know what a permanent delete would take with it.
 export const getRiderReportCount = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ riderId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ riderId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveRidersCompany(supabase, userId);
@@ -627,9 +647,7 @@ export const getRiderReportCount = createServerFn({ method: "GET" })
 // it, without one round trip per rider.
 export const getRidersReportCount = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ riderIds: z.array(z.string().uuid()).min(1) }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ riderIds: z.array(z.string().uuid()).min(1) })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveRidersCompany(supabase, userId);
@@ -652,9 +670,7 @@ export const getRidersReportCount = createServerFn({ method: "POST" })
 //    are left exactly as they were.
 export const deleteRider = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ riderId: z.string().uuid(), deleteReports: z.boolean() }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ riderId: z.string().uuid(), deleteReports: z.boolean() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveRidersCompany(supabase, userId, { requireDelete: true });
@@ -688,8 +704,8 @@ export const deleteRider = createServerFn({ method: "POST" })
 // Same as deleteRider, applied to a whole selection at once.
 export const bulkDeleteRiders = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ riderIds: z.array(z.string().uuid()).min(1), deleteReports: z.boolean() }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ riderIds: z.array(z.string().uuid()).min(1), deleteReports: z.boolean() })),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;

@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -193,14 +194,14 @@ export async function listInvoices(
 
 export const createInvoice = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         name: z.string().trim().min(1).max(200),
         month: z.number().int().min(1).max(12),
         year: z.number().int().min(2000).max(2100),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -222,7 +223,7 @@ export const createInvoice = createServerFn({ method: "POST" })
 
 export const deleteInvoice = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ invoiceId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ invoiceId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveInvoicesCompany(supabase, userId, true);
@@ -717,7 +718,7 @@ const UploadInvoiceSheetInput = z
 
 export const uploadInvoiceSheet = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: unknown) => UploadInvoiceSheetInput.parse(data))
+  .inputValidator(zodInput(UploadInvoiceSheetInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveInvoicesCompany(supabase, userId, true);
@@ -1000,7 +1001,7 @@ export const uploadInvoiceSheet = createServerFn({ method: "POST" })
 // sheets), an invoice is a batch the admin named and manages explicitly.
 export const deleteInvoiceSheet = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ sheetId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ sheetId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveInvoicesCompany(supabase, userId, true);
@@ -1079,14 +1080,14 @@ export const deleteInvoiceSheet = createServerFn({ method: "POST" })
 
 export const setInvoiceColumnRole = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         invoiceId: z.string().uuid(),
         columnName: z.string().min(1),
         role: z.enum(["ignore", "addition", "deduction"]),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1117,14 +1118,14 @@ export const setInvoiceColumnRole = createServerFn({ method: "POST" })
 // time.
 export const setInvoiceColumnRoles = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         invoiceId: z.string().uuid(),
         columnNames: z.array(z.string().min(1)).min(1),
         role: z.enum(["ignore", "addition", "deduction"]),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1161,7 +1162,7 @@ const UpdateInvoiceRowDataInput = z.object({
 
 export const updateInvoiceRowData = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => UpdateInvoiceRowDataInput.parse(d))
+  .inputValidator(zodInput(UpdateInvoiceRowDataInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveInvoicesCompany(supabase, userId, true);
@@ -1337,7 +1338,7 @@ async function fillInvoiceColumn(
 
 export const addInvoiceManualColumn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => AddManualColumnInput.parse(d))
+  .inputValidator(zodInput(AddManualColumnInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveInvoicesCompany(supabase, userId, true);
@@ -1388,8 +1389,8 @@ export const addInvoiceManualColumn = createServerFn({ method: "POST" })
 // this drops the whole row, data from every sheet/manual column included.
 export const deleteInvoiceRows = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ invoiceId: z.string().uuid(), rowIds: z.array(z.string().uuid()).min(1) }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ invoiceId: z.string().uuid(), rowIds: z.array(z.string().uuid()).min(1) })),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1421,15 +1422,15 @@ export const deleteInvoiceRows = createServerFn({ method: "POST" })
 // their values belong to the sheet they came from.
 export const fillInvoiceManualColumn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         invoiceId: z.string().uuid(),
         columnName: z.string().min(1),
         value: z.string().trim().max(200),
         rowIds: z.array(z.string().uuid()).max(20000).nullable().optional(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1523,9 +1524,9 @@ async function requireSummaryColumn(
 
 export const addSummaryColumn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         month: z.number().int().min(1).max(12),
         year: z.number().int().min(2000).max(2100),
         columnName: z.string().trim().min(1).max(100),
@@ -1535,8 +1536,8 @@ export const addSummaryColumn = createServerFn({ method: "POST" })
         // Who the starting value applies to — every rider in the summary,
         // or only the selected ones. Ignored without a value.
         rowKeys: RowKeys.optional(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1570,14 +1571,14 @@ export const addSummaryColumn = createServerFn({ method: "POST" })
 // a single rider (one cell edit). null clears the value.
 export const setSummaryColumnValues = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         columnId: z.string().uuid(),
         rowKeys: RowKeys.min(1),
         value: z.number().finite().nullable(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1589,8 +1590,8 @@ export const setSummaryColumnValues = createServerFn({ method: "POST" })
 
 export const setSummaryColumnRole = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ columnId: z.string().uuid(), role: z.enum(["addition", "deduction"]) }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ columnId: z.string().uuid(), role: z.enum(["addition", "deduction"]) })),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1608,7 +1609,7 @@ export const setSummaryColumnRole = createServerFn({ method: "POST" })
 
 export const deleteSummaryColumn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ columnId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ columnId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveAccountsCompany(supabase, userId, "salaries", true);
@@ -1646,15 +1647,15 @@ async function requireOwnInvoice(
 // earlier calculated column, never on a later one) or a fixed number.
 export const addInvoiceFormulaColumn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         invoiceId: z.string().uuid(),
         columnName: z.string().trim().min(1).max(100),
         role: z.enum(["ignore", "addition", "deduction"]),
         formula: ColumnFormulaSchema,
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1691,8 +1692,8 @@ export const addInvoiceFormulaColumn = createServerFn({ method: "POST" })
 // column still uses can't be removed until that one is.
 export const deleteInvoiceColumn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ invoiceId: z.string().uuid(), columnName: z.string().min(1) }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ invoiceId: z.string().uuid(), columnName: z.string().min(1) })),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1751,16 +1752,16 @@ export const deleteInvoiceColumn = createServerFn({ method: "POST" })
 // keep the name they came with.
 export const updateInvoiceColumn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         invoiceId: z.string().uuid(),
         columnName: z.string().min(1),
         newName: z.string().trim().min(1).max(100),
         formula: ColumnFormulaSchema.optional(),
         note: z.string().trim().max(500).nullable().optional(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1895,15 +1896,15 @@ export async function getSalaryNotes(
 
 export const setSalaryNote = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         month: z.number().int().min(1).max(12),
         year: z.number().int().min(2000).max(2100),
         rowKey: z.string().min(1).max(300),
         note: z.string().trim().max(2000).nullable(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;

@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -7,15 +8,15 @@ import { resolveActiveCompany } from "@/lib/riders.functions";
 // company at once (targetRiderId omitted/null = broadcast).
 export const sendRiderNotification = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         targetRiderId: z.string().uuid().nullable(),
         kind: z.enum(["notification", "warning"]),
         title: z.string().trim().min(1).max(150),
         body: z.string().trim().min(1).max(2000),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -58,7 +59,7 @@ export const listSentRiderNotifications = createServerFn({ method: "GET" })
 
 export const deleteRiderNotification = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ notificationId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ notificationId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveActiveCompany(supabase, userId);

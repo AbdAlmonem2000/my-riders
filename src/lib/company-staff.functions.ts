@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -144,15 +145,16 @@ async function signupStaffViaAuth(email: string, password: string) {
 
 export const createCompanyStaff = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
-        email: z.string().email(),
-        password: z.string().min(6),
-        displayName: z.string().trim().min(1).max(120),
-      })
-      .merge(PermissionsSchema)
-      .parse(d),
+  .inputValidator(
+    zodInput(
+      z
+        .object({
+          email: z.string().email(),
+          password: z.string().min(6),
+          displayName: z.string().trim().min(1).max(120),
+        })
+        .merge(PermissionsSchema),
+    ),
   )
   .handler(async ({ data, context }) => {
     const companyId = await assertCompanyAdmin(context.supabase, context.userId);
@@ -197,9 +199,7 @@ export const createCompanyStaff = createServerFn({ method: "POST" })
 
 export const updateCompanyStaffPermissions = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ userId: z.string().uuid() }).merge(PermissionsSchema).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ userId: z.string().uuid() }).merge(PermissionsSchema)))
   .handler(async ({ data, context }) => {
     const companyId = await assertCompanyAdmin(context.supabase, context.userId);
     const { data: updated, error } = await context.supabase
@@ -238,10 +238,10 @@ export const updateCompanyStaffPermissions = createServerFn({ method: "POST" })
 
 export const updateCompanyStaffName = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({ userId: z.string().uuid(), displayName: z.string().trim().min(1).max(120) })
-      .parse(d),
+  .inputValidator(
+    zodInput(
+      z.object({ userId: z.string().uuid(), displayName: z.string().trim().min(1).max(120) }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const companyId = await assertCompanyAdmin(context.supabase, context.userId);
@@ -259,9 +259,7 @@ export const updateCompanyStaffName = createServerFn({ method: "POST" })
 
 export const updateCompanyStaffEmail = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ userId: z.string().uuid(), email: z.string().email() }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ userId: z.string().uuid(), email: z.string().email() })))
   .handler(async ({ data, context }) => {
     await assertCompanyAdmin(context.supabase, context.userId);
     const { error } = await context.supabase.rpc("company_admin_update_staff_email", {
@@ -274,9 +272,7 @@ export const updateCompanyStaffEmail = createServerFn({ method: "POST" })
 
 export const updateCompanyStaffPassword = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ userId: z.string().uuid(), password: z.string().min(6) }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ userId: z.string().uuid(), password: z.string().min(6) })))
   .handler(async ({ data, context }) => {
     await assertCompanyAdmin(context.supabase, context.userId);
     const { error } = await context.supabase.rpc("company_admin_update_staff_password", {
@@ -289,7 +285,7 @@ export const updateCompanyStaffPassword = createServerFn({ method: "POST" })
 
 export const deleteCompanyStaff = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ userId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ userId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     await assertCompanyAdmin(context.supabase, context.userId);
     const { error } = await context.supabase.rpc("company_admin_delete_staff", {
@@ -304,13 +300,13 @@ export const deleteCompanyStaff = createServerFn({ method: "POST" })
 // company's main admin account can read it.
 export const listCompanyActivity = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         userId: z.string().uuid().nullable(),
         limit: z.number().int().min(1).max(1000),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const companyId = await assertCompanyAdmin(context.supabase, context.userId);

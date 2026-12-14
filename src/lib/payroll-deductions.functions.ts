@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -666,14 +667,14 @@ export const ensureFixedDeductionLists = createServerFn({ method: "POST" })
 
 export const createDeductionList = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         name: z.string().trim().min(1).max(200),
         percent: PercentSchema,
         leftoverTo: LeftoverSchema,
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -702,15 +703,15 @@ export const createDeductionList = createServerFn({ method: "POST" })
 
 export const updateDeductionList = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         listId: z.string().uuid(),
         name: z.string().trim().min(1).max(200),
         percent: PercentSchema,
         leftoverTo: LeftoverSchema,
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -741,7 +742,7 @@ export const updateDeductionList = createServerFn({ method: "POST" })
 
 export const deleteDeductionList = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ listId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ listId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveAccountsCompany(supabase, userId, "deductions", true);
@@ -761,9 +762,9 @@ export const deleteDeductionList = createServerFn({ method: "POST" })
 // month's new advances). Amounts deducted/carried in past months are kept.
 export const uploadDeductionSheet = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         listId: z.string().uuid(),
         mode: z.enum(["replace", "add"]),
         rows: z
@@ -776,8 +777,8 @@ export const uploadDeductionSheet = createServerFn({ method: "POST" })
           )
           .min(1)
           .max(20000),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -861,15 +862,15 @@ export const uploadDeductionSheet = createServerFn({ method: "POST" })
 // top of whatever they already owe in this list (a new row if none yet).
 export const addDeductionForRider = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         listId: z.string().uuid(),
         riderId: z.string().uuid(),
         amount: z.number().finite(),
         note: z.string().trim().max(2000).nullable().optional(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -919,9 +920,7 @@ export const addDeductionForRider = createServerFn({ method: "POST" })
 
 export const updateDeductionBalance = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ rowId: z.string().uuid(), balance: z.number().finite() }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ rowId: z.string().uuid(), balance: z.number().finite() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveAccountsCompany(supabase, userId, "deductions", true);
@@ -938,8 +937,8 @@ export const updateDeductionBalance = createServerFn({ method: "POST" })
 
 export const setDeductionRowNote = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ rowId: z.string().uuid(), note: z.string().trim().max(2000).nullable() }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ rowId: z.string().uuid(), note: z.string().trim().max(2000).nullable() })),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -959,8 +958,8 @@ export const setDeductionRowNote = createServerFn({ method: "POST" })
 // amount in it.
 export const deleteDeductionRows = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ listId: z.string().uuid(), rowIds: z.array(z.string().uuid()).min(1) }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ listId: z.string().uuid(), rowIds: z.array(z.string().uuid()).min(1) })),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -982,15 +981,15 @@ export const deleteDeductionRows = createServerFn({ method: "POST" })
 // it). An amount typed by hand for this month is never overwritten.
 export const applyDeductionToMonth = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         listId: z.string().uuid(),
         ...PeriodSchema,
         percent: PercentSchema,
         rowKeys: z.array(z.string().min(1).max(300)).max(20000),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1083,7 +1082,7 @@ export const applyDeductionToMonth = createServerFn({ method: "POST" })
 // (automatic or typed) is removed, so it's owed again.
 export const removeDeductionFromMonth = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ listId: z.string().uuid(), ...PeriodSchema }).parse(d))
+  .inputValidator(zodInput(z.object({ listId: z.string().uuid(), ...PeriodSchema })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveAccountsCompany(supabase, userId, "salaries", true);
@@ -1162,14 +1161,14 @@ async function rowBeforeMonth(
 // lifted.
 export const setDeductionEntry = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         rowId: z.string().uuid(),
         ...PeriodSchema,
         amount: z.number().finite().nullable(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1233,8 +1232,8 @@ export const setDeductionEntry = createServerFn({ method: "POST" })
 // (back to the month's automatic amount).
 export const waiveDeductionEntry = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ rowId: z.string().uuid(), ...PeriodSchema, waive: z.boolean() }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ rowId: z.string().uuid(), ...PeriodSchema, waive: z.boolean() })),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1320,9 +1319,9 @@ export const waiveDeductionEntry = createServerFn({ method: "POST" })
 // recorded — safe to repeat.
 export const syncSalaryCarryover = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         ...PeriodSchema,
         items: z
           .array(
@@ -1337,8 +1336,8 @@ export const syncSalaryCarryover = createServerFn({ method: "POST" })
           .array(z.object({ rowId: z.string().uuid(), amount: z.number().finite().positive() }))
           .max(20000)
           .default([]),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -1363,6 +1362,13 @@ export const syncSalaryCarryover = createServerFn({ method: "POST" })
     const keepRowIds = new Set<string>();
     const now = new Date().toISOString();
     const upserts: Record<string, unknown>[] = [];
+
+    // Each rider's row on the debt list: found, linked (an older unlinked
+    // row for their number), or created. The links and the new rows are
+    // written in batches, not one request per rider.
+    const rowIdOf = new Map<(typeof data.items)[number], string>();
+    const toLink: { rowId: string; riderId: string }[] = [];
+    const toCreate: (typeof data.items)[number][] = [];
     for (const item of data.items) {
       let rowId = item.riderId ? byRider.get(item.riderId) : undefined;
       if (!rowId) {
@@ -1371,31 +1377,58 @@ export const syncSalaryCarryover = createServerFn({ method: "POST" })
         // it's recorded under the same key the salary table uses (otherwise
         // the two never agree and the table keeps re-syncing).
         if (rowId && item.riderId) {
-          const { error } = await db
-            .from("payroll_deduction_rows")
-            .update({ rider_id: item.riderId })
-            .eq("id", rowId)
-            .eq("company_id", companyId);
-          if (error) throw new Error(error.message);
+          toLink.push({ rowId, riderId: item.riderId });
           byKey.delete(item.matchedKey);
           byRider.set(item.riderId, rowId);
         }
       }
-      if (!rowId) {
-        const { data: created, error } = await db
-          .from("payroll_deduction_rows")
-          .insert({
+      if (rowId) rowIdOf.set(item, rowId);
+      else toCreate.push(item);
+    }
+    for (let i = 0; i < toLink.length; i += 10) {
+      await Promise.all(
+        toLink.slice(i, i + 10).map(async ({ rowId, riderId }) => {
+          const { error } = await db
+            .from("payroll_deduction_rows")
+            .update({ rider_id: riderId })
+            .eq("id", rowId)
+            .eq("company_id", companyId);
+          if (error) throw new Error(error.message);
+        }),
+      );
+    }
+    for (let i = 0; i < toCreate.length; i += 500) {
+      const chunk = toCreate.slice(i, i + 500);
+      const { data: created, error } = await db
+        .from("payroll_deduction_rows")
+        .insert(
+          chunk.map((item) => ({
             list_id: debtListId,
             company_id: companyId,
             rider_id: item.riderId,
             matched_key: item.matchedKey,
             balance: 0,
-          })
-          .select("id")
-          .single();
-        if (error || !created) throw new Error(error?.message ?? "فشل تسجيل المديونية");
-        rowId = created.id as string;
+          })),
+        )
+        .select("id, rider_id, matched_key");
+      if (error || !created) throw new Error(error?.message ?? "فشل تسجيل المديونية");
+      const createdByRider = new Map<string, string>();
+      const createdByKey = new Map<string, string>();
+      for (const c of created as { id: string; rider_id: string | null; matched_key: string }[]) {
+        if (c.rider_id) createdByRider.set(c.rider_id, c.id);
+        else createdByKey.set(c.matched_key, c.id);
       }
+      for (const item of chunk) {
+        const id = item.riderId
+          ? createdByRider.get(item.riderId)
+          : createdByKey.get(item.matchedKey);
+        if (!id) throw new Error("فشل تسجيل المديونية");
+        rowIdOf.set(item, id);
+      }
+    }
+
+    for (const item of data.items) {
+      const rowId = rowIdOf.get(item)!;
       keepRowIds.add(rowId);
       upserts.push({
         row_id: rowId,

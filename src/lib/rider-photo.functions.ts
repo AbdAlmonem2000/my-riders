@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { copyBetweenBuckets } from "@/lib/documents.functions";
@@ -68,7 +69,7 @@ const RequestUploadInput = z.object({
 });
 
 export const requestRiderPhotoUpload = createServerFn({ method: "POST" })
-  .inputValidator((d: unknown) => RequestUploadInput.parse(d))
+  .inputValidator(zodInput(RequestUploadInput))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     await loadVerifiedRider(supabaseAdmin, data.riderId, data.password);
@@ -95,7 +96,7 @@ const ConfirmUploadInput = z.object({
 });
 
 export const confirmRiderPhotoUpload = createServerFn({ method: "POST" })
-  .inputValidator((d: unknown) => ConfirmUploadInput.parse(d))
+  .inputValidator(zodInput(ConfirmUploadInput))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const rider = await loadVerifiedRider(supabaseAdmin, data.riderId, data.password);

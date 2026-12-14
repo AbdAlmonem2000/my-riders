@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -30,7 +31,7 @@ const UploadDailyPhotosInput = z.object({
 
 export const uploadRiderDailyPhotos = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => UploadDailyPhotosInput.parse(d))
+  .inputValidator(zodInput(UploadDailyPhotosInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveReportsCompany(supabase, userId);

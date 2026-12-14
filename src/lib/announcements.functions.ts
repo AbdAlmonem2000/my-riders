@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -32,7 +33,7 @@ export const listAnnouncements = createServerFn({ method: "GET" })
 
 export const markAnnouncementsRead = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ ids: z.array(z.string().uuid()) }).parse(d))
+  .inputValidator(zodInput(z.object({ ids: z.array(z.string().uuid()) })))
   .handler(async ({ data, context }) => {
     if (data.ids.length === 0) return { ok: true };
     const { supabase, userId } = context;
@@ -46,7 +47,7 @@ export const markAnnouncementsRead = createServerFn({ method: "POST" })
 
 export const deleteAnnouncement = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ id: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const { data: isSuper } = await supabase.rpc("is_super_admin", { _user_id: userId });
@@ -72,13 +73,13 @@ export const deleteAnnouncement = createServerFn({ method: "POST" })
 
 export const createAnnouncement = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         title: z.string().trim().min(1).max(150),
         body: z.string().trim().min(1).max(2000),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;

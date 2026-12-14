@@ -1,6 +1,8 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { fetchAllRows } from "@/lib/supabase-paginate";
 import {
   docTypeNeedsExpiry,
   hasAllowedDocExtension,
@@ -296,49 +298,73 @@ export const syncRiderPhotos = createServerFn({ method: "POST" })
       return { fixed: 0 }; // view-only accounts don't write
     }
     const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
-    const [{ data: riders, error: rErr }, { data: docs, error: dErr }] = await Promise.all([
-      db.from("riders").select("id, photo_url").eq("company_id", companyId).is("deleted_at", null),
-      db
-        .from("rider_documents")
-        .select("rider_id, storage_path")
-        .eq("company_id", companyId)
-        .eq("doc_type", "personal_photo"),
+    // Paginated: a plain select stops at 1000 rows, which silently left
+    // every rider past that out of the sync on a large roster.
+    const [riders, docs] = await Promise.all([
+      fetchAllRows<{ id: string; photo_url: string | null }>(({ from, to }) =>
+        db
+          .from("riders")
+          .select("id, photo_url")
+          .eq("company_id", companyId)
+          .is("deleted_at", null)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+      fetchAllRows<{ rider_id: string; storage_path: string | null }>(({ from, to }) =>
+        db
+          .from("rider_documents")
+          .select("rider_id, storage_path")
+          .eq("company_id", companyId)
+          .eq("doc_type", "personal_photo")
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
     ]);
-    if (rErr) throw new Error(rErr.message);
-    if (dErr) throw new Error(dErr.message);
     const docBy = new Map<string, string>();
-    for (const d of (docs ?? []) as { rider_id: string; storage_path: string | null }[])
-      if (d.storage_path) docBy.set(d.rider_id, d.storage_path);
+    for (const d of docs) if (d.storage_path) docBy.set(d.rider_id, d.storage_path);
 
     // Copies made by one upload are seconds apart; more than this apart
     // means one side was changed on its own later.
     const SAME_UPLOAD_MS = 10 * 60_000;
-    const LIMIT = 40;
-    let fixed = 0;
-    for (const r of (riders ?? []) as { id: string; photo_url: string | null }[]) {
-      if (fixed >= LIMIT) break;
+    const jobs: (() => Promise<void>)[] = [];
+    for (const r of riders) {
       const pub = publicPhotoPath(r.photo_url);
       const doc = docBy.get(r.id) ?? null;
-      try {
-        if (pub && !doc) {
-          await mirrorPhotoToDocument(db, companyId, r.id, pub);
-          fixed++;
-        } else if (doc && !pub) {
-          // The document is the main photo — it replaces an empty photo
-          // or an outside link.
-          await mirrorDocumentToPhoto(db, r.id, doc);
-          fixed++;
-        } else if (pub && doc) {
-          const tp = stampOf(pub);
-          const td = stampOf(doc);
-          if (tp === null || td === null || Math.abs(tp - td) <= SAME_UPLOAD_MS) continue;
-          if (tp > td) await mirrorPhotoToDocument(db, companyId, r.id, pub);
-          else await mirrorDocumentToPhoto(db, r.id, doc);
-          fixed++;
-        }
-      } catch (err) {
+      if (pub && !doc) jobs.push(() => mirrorPhotoToDocument(db, companyId, r.id, pub));
+      else if (doc && !pub) {
+        // The document is the main photo — it replaces an empty photo or an
+        // outside link.
+        jobs.push(() => mirrorDocumentToPhoto(db, r.id, doc));
+      } else if (pub && doc) {
+        const tp = stampOf(pub);
+        const td = stampOf(doc);
+        if (tp === null || td === null || Math.abs(tp - td) <= SAME_UPLOAD_MS) continue;
+        jobs.push(() =>
+          tp > td
+            ? mirrorPhotoToDocument(db, companyId, r.id, pub)
+            : mirrorDocumentToPhoto(db, r.id, doc),
+        );
+      }
+    }
+
+    // At most 40 attempts per call (not 40 successes: riders whose file is
+    // broken used to be retried, one by one, on every page open), picked at
+    // random so a few broken files can't keep the rest from ever syncing,
+    // and run 5 at a time.
+    const LIMIT = 40;
+    const BATCH = 5;
+    for (let i = jobs.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [jobs[i], jobs[j]] = [jobs[j], jobs[i]];
+    }
+    const picked = jobs.slice(0, LIMIT);
+    let fixed = 0;
+    for (let i = 0; i < picked.length; i += BATCH) {
+      const results = await Promise.allSettled(picked.slice(i, i + BATCH).map((job) => job()));
+      for (const res of results) {
+        if (res.status === "fulfilled") fixed++;
         // A missing/broken file on one rider shouldn't stop the rest.
-        console.error("syncRiderPhotos", r.id, err);
+        else console.error("syncRiderPhotos", res.reason);
       }
     }
     return { fixed };
@@ -379,7 +405,7 @@ function isMissingNoteColumn(err: { message?: string } | null | undefined): bool
 // is the client's file-picker check before it ever uploads.
 export const uploadRiderDocument = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => UploadInput.parse(d))
+  .inputValidator(zodInput(UploadInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveDocumentsCompany(supabase, userId, true);
@@ -534,7 +560,7 @@ const UpdateExpiryInput = z.object({
 // of an already-uploaded document — no new file needed.
 export const updateRiderDocumentExpiry = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => UpdateExpiryInput.parse(d))
+  .inputValidator(zodInput(UpdateExpiryInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveDocumentsCompany(supabase, userId, true);
@@ -602,14 +628,14 @@ export const updateRiderDocumentExpiry = createServerFn({ method: "POST" })
 // Sets (or clears) just the free text kept with an existing document.
 export const updateRiderDocumentNote = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         riderId: z.string().uuid(),
         docType: DocTypeSchema,
         note: z.string().max(500).nullable(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -628,9 +654,7 @@ export const updateRiderDocumentNote = createServerFn({ method: "POST" })
 
 export const deleteRiderDocument = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ riderId: z.string().uuid(), docType: DocTypeSchema }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ riderId: z.string().uuid(), docType: DocTypeSchema })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveDocumentsCompany(supabase, userId, true);
@@ -661,14 +685,14 @@ export const deleteRiderDocument = createServerFn({ method: "POST" })
 
 export const getRiderDocumentDownloadUrl = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         riderId: z.string().uuid(),
         docType: DocTypeSchema,
         preview: z.boolean().optional(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase } = context;

@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -23,7 +24,7 @@ const UploadInput = z.object({
 // this to record it — so validation here is defense in depth.
 export const uploadCompanyDocument = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => UploadInput.parse(d))
+  .inputValidator(zodInput(UploadInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     await assertCanManageCompany(supabase, userId, data.companyId);
@@ -76,14 +77,14 @@ export const uploadCompanyDocument = createServerFn({ method: "POST" })
 
 export const updateCompanyDocumentExpiry = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         companyId: z.string().uuid(),
         documentId: z.string().uuid(),
         expiryDate: ExpiryDateSchema,
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -102,8 +103,8 @@ export const updateCompanyDocumentExpiry = createServerFn({ method: "POST" })
 
 export const deleteCompanyDocument = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ companyId: z.string().uuid(), documentId: z.string().uuid() }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ companyId: z.string().uuid(), documentId: z.string().uuid() })),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -132,8 +133,8 @@ export const deleteCompanyDocument = createServerFn({ method: "POST" })
 
 export const getCompanyDocumentDownloadUrl = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ companyId: z.string().uuid(), documentId: z.string().uuid() }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ companyId: z.string().uuid(), documentId: z.string().uuid() })),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;

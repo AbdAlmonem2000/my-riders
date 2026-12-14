@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import {
@@ -30,7 +31,7 @@ const GetInput = z.object({
 // the rider isn't blocked and the company isn't suspended) instead of
 // requireSupabaseAuth, then reads straight off the service-role client.
 export const getRiderRenewableDocuments = createServerFn({ method: "POST" })
-  .inputValidator((d: unknown) => GetInput.parse(d))
+  .inputValidator(zodInput(GetInput))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     await loadVerifiedRider(supabaseAdmin, data.riderId, data.password);
@@ -66,7 +67,7 @@ const GetViewUrlInput = z.object({
 });
 
 export const getRiderDocumentViewUrl = createServerFn({ method: "POST" })
-  .inputValidator((d: unknown) => GetViewUrlInput.parse(d))
+  .inputValidator(zodInput(GetViewUrlInput))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const rider = await loadVerifiedRider(supabaseAdmin, data.riderId, data.password);
@@ -107,7 +108,7 @@ const RequestUploadInput = z.object({
 });
 
 export const requestRiderDocumentUpload = createServerFn({ method: "POST" })
-  .inputValidator((d: unknown) => RequestUploadInput.parse(d))
+  .inputValidator(zodInput(RequestUploadInput))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const rider = await loadVerifiedRider(supabaseAdmin, data.riderId, data.password);
@@ -133,7 +134,7 @@ const ConfirmUploadInput = z.object({
 });
 
 export const confirmRiderDocumentUpload = createServerFn({ method: "POST" })
-  .inputValidator((d: unknown) => ConfirmUploadInput.parse(d))
+  .inputValidator(zodInput(ConfirmUploadInput))
   .handler(async ({ data }) => {
     if (!isValidExpiryDate(data.expiryDate)) {
       throw new Error("تاريخ الانتهاء غير صحيح");

@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -184,7 +185,7 @@ any {
 
 export const uploadReport = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: unknown) => UploadInput.parse(data))
+  .inputValidator(zodInput(UploadInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveReportsCompany(supabase, userId);
@@ -646,7 +647,7 @@ const UpdateRiderReportDataInput = z.object({
 
 export const updateRiderReportData = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => UpdateRiderReportDataInput.parse(d))
+  .inputValidator(zodInput(UpdateRiderReportDataInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveReportsCompany(supabase, userId);
@@ -731,7 +732,7 @@ export const updateRiderReportData = createServerFn({ method: "POST" })
 
 export const deleteReport = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
+  .inputValidator(zodInput(z.object({ id: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase } = context;
     const { data: rep } = await supabase
@@ -769,7 +770,7 @@ export const deleteReport = createServerFn({ method: "POST" })
 // the whole month's report if that was its last sheet.
 export const deleteReportSheet = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ sheetId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ sheetId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase } = context;
     const { data: sheet } = await supabase
@@ -808,11 +809,24 @@ export const deleteReportSheet = createServerFn({ method: "POST" })
       return { deletedReport: true, removed: 0 };
     }
 
-    const { data: rrRows, error: rrErr } = await supabase
-      .from("rider_reports")
-      .select("id, rider_id, report_id, company_id, data, columns, column_sources")
-      .eq("report_id", sheet.report_id);
-    if (rrErr) throw new Error(rrErr.message);
+    // Paginated: a report can carry more than 1000 riders, and a plain select
+    // stops there — the rest would keep the removed sheet's columns.
+    const rrRows = await fetchAllRows<{
+      id: string;
+      rider_id: string;
+      report_id: string;
+      company_id: string;
+      data: Json;
+      columns: Json;
+      column_sources: Json;
+    }>(({ from, to }) =>
+      supabase
+        .from("rider_reports")
+        .select("id, rider_id, report_id, company_id, data, columns, column_sources")
+        .eq("report_id", sheet.report_id)
+        .order("id", { ascending: true })
+        .range(from, to),
+    );
 
     const updates: {
       id: string;

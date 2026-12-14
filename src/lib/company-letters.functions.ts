@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -45,17 +46,17 @@ export async function resolveLettersCompany(
 // step, done through sendLetterToRider below.
 export const createLetter = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         riderId: z.string().uuid().nullable(),
         title: z.string().trim().min(1).max(200),
         body: z.string().trim().min(1).max(8000),
         letterDate: LetterDateSchema,
         includeStamp: z.boolean(),
         includeSignature: z.boolean(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -94,17 +95,17 @@ export const createLetter = createServerFn({ method: "POST" })
 // the admin) opens it, since it's rendered live from this row, not copied.
 export const updateLetter = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         letterId: z.string().uuid(),
         title: z.string().trim().min(1).max(200),
         body: z.string().trim().min(1).max(8000),
         letterDate: LetterDateSchema,
         includeStamp: z.boolean(),
         includeSignature: z.boolean(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -131,9 +132,7 @@ export const updateLetter = createServerFn({ method: "POST" })
 
 export const sendLetterToRider = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ letterId: z.string().uuid(), riderId: z.string().uuid() }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ letterId: z.string().uuid(), riderId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveLettersCompany(supabase, userId);
@@ -161,7 +160,7 @@ export const sendLetterToRider = createServerFn({ method: "POST" })
 
 export const deleteLetter = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ letterId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ letterId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveLettersCompany(supabase, userId);

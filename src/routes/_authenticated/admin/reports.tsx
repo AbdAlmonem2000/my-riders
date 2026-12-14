@@ -761,8 +761,9 @@ function AdminReports() {
   const handleBulkDelete = async (ids: string[]) => {
     setBulkDeleting(true);
     try {
-      for (const id of ids) {
-        await deleteFn({ data: { id } });
+      // A few at a time instead of strictly one after another.
+      for (let i = 0; i < ids.length; i += 4) {
+        await Promise.all(ids.slice(i, i + 4).map((id) => deleteFn({ data: { id } })));
       }
       toast.success(t("admin.toastBulkDeleteSuccess"));
       setSelectedIds((prev) => {

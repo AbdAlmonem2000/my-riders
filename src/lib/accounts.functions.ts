@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -69,9 +70,7 @@ export const listCompanies = createServerFn({ method: "GET" })
 
 export const updateCompanyNotes = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ id: z.string().uuid(), notes: z.string().max(5000) }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ id: z.string().uuid(), notes: z.string().max(5000) })))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
     const { error } = await context.supabase
@@ -86,13 +85,13 @@ export const updateCompanyNotes = createServerFn({ method: "POST" })
 
 export const createCompany = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         name: z.string().min(1).max(120),
         logoUrl: z.string().url().nullable().optional(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
@@ -107,8 +106,8 @@ export const createCompany = createServerFn({ method: "POST" })
 
 export const updateCompanyLogo = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ id: z.string().uuid(), logoUrl: z.string().url().nullable() }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ id: z.string().uuid(), logoUrl: z.string().url().nullable() })),
   )
   .handler(async ({ data, context }) => {
     await assertCanManageCompany(context.supabase, context.userId, data.id);
@@ -138,8 +137,8 @@ export const updateCompanyLogo = createServerFn({ method: "POST" })
 
 export const updateCompanyStamp = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ id: z.string().uuid(), stampUrl: z.string().url().nullable() }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ id: z.string().uuid(), stampUrl: z.string().url().nullable() })),
   )
   .handler(async ({ data, context }) => {
     await assertCanManageCompany(context.supabase, context.userId, data.id);
@@ -167,8 +166,8 @@ export const updateCompanyStamp = createServerFn({ method: "POST" })
 
 export const updateCompanySignature = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ id: z.string().uuid(), signatureUrl: z.string().url().nullable() }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ id: z.string().uuid(), signatureUrl: z.string().url().nullable() })),
   )
   .handler(async ({ data, context }) => {
     await assertCanManageCompany(context.supabase, context.userId, data.id);
@@ -200,8 +199,8 @@ export const updateCompanySignature = createServerFn({ method: "POST" })
 
 export const updateCompanyName = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ id: z.string().uuid(), name: z.string().trim().min(1).max(120) }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ id: z.string().uuid(), name: z.string().trim().min(1).max(120) })),
   )
   .handler(async ({ data, context }) => {
     await assertCanManageCompany(context.supabase, context.userId, data.id);
@@ -220,8 +219,8 @@ export const updateCompanyName = createServerFn({ method: "POST" })
 // (see update_my_expiry_notify_days), so this only changes the fallback.
 export const updateCompanyExpiryNotifyDays = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ id: z.string().uuid(), days: z.number().int().min(1).max(365) }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ id: z.string().uuid(), days: z.number().int().min(1).max(365) })),
   )
   .handler(async ({ data, context }) => {
     await assertCanManageCompany(context.supabase, context.userId, data.id);
@@ -250,14 +249,14 @@ const CommercialRegistrationSchema = z
 
 export const updateCompanyRegistration = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         id: z.string().uuid(),
         unifiedNumber: UnifiedNumberSchema,
         commercialRegistration: CommercialRegistrationSchema,
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     await assertCanManageCompany(context.supabase, context.userId, data.id);
@@ -281,13 +280,13 @@ export const updateCompanyRegistration = createServerFn({ method: "POST" })
 // company's own admin sets this themselves, from Company Profile.
 export const updateRiderVisibleColumns = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         id: z.string().uuid(),
         hiddenColumns: z.array(z.string()).nullable(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     await assertCanManageCompany(context.supabase, context.userId, data.id);
@@ -315,9 +314,9 @@ const DocumentsAccessSchema = z.enum(["none", "view_only", "full"]);
 
 export const updateCompanyPlan = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         id: z.string().uuid(),
         overviewAccess: z.boolean(),
         overviewDailyAccess: z.boolean(),
@@ -335,8 +334,8 @@ export const updateCompanyPlan = createServerFn({ method: "POST" })
         companyProfileAccess: z.boolean(),
         operatingCardsAccess: z.boolean(),
         expiryAlertsAccess: z.boolean(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
@@ -369,9 +368,7 @@ export const updateCompanyPlan = createServerFn({ method: "POST" })
 
 export const setCompanySuspended = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ id: z.string().uuid(), suspended: z.boolean() }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ id: z.string().uuid(), suspended: z.boolean() })))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
     const { data: updated, error } = await context.supabase
@@ -386,9 +383,7 @@ export const setCompanySuspended = createServerFn({ method: "POST" })
 
 export const deleteCompany = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ id: z.string().uuid(), password: z.string().min(1) }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ id: z.string().uuid(), password: z.string().min(1) })))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
 
@@ -504,14 +499,14 @@ export const listAccounts = createServerFn({ method: "GET" })
 
 export const createAccount = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         email: z.string().email(),
         password: z.string().min(6),
         companyId: z.string().uuid(),
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
@@ -534,9 +529,7 @@ export const createAccount = createServerFn({ method: "POST" })
 
 export const updateAccountPassword = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ userId: z.string().uuid(), password: z.string().min(6) }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ userId: z.string().uuid(), password: z.string().min(6) })))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
     const { error } = await context.supabase.rpc("admin_update_user_password", {
@@ -549,9 +542,7 @@ export const updateAccountPassword = createServerFn({ method: "POST" })
 
 export const updateAccountEmail = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ userId: z.string().uuid(), email: z.string().email() }).parse(d),
-  )
+  .inputValidator(zodInput(z.object({ userId: z.string().uuid(), email: z.string().email() })))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
     const { error } = await context.supabase.rpc("admin_update_user_email", {
@@ -564,7 +555,7 @@ export const updateAccountEmail = createServerFn({ method: "POST" })
 
 export const deleteAccount = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ userId: z.string().uuid() }).parse(d))
+  .inputValidator(zodInput(z.object({ userId: z.string().uuid() })))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.supabase, context.userId);
     if (data.userId === context.userId) throw new Error("لا يمكنك حذف حسابك");

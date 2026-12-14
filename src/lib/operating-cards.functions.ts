@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -176,7 +177,7 @@ const BulkInput = z.object({
 
 export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => BulkInput.parse(d))
+  .inputValidator(zodInput(BulkInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveDocumentsCompany(supabase, userId, true);
@@ -287,13 +288,20 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
     // in documents.functions.ts), just evaluated for the whole sheet at once
     // against the full company (not RLS-limited), since a conflict in an
     // area the caller can't even see still has to block the import.
-    const { data: existingRaw } = await byTarget(
-      supabaseAdmin
-        .from("rider_documents")
-        .select("rider_id, card_number")
-        .eq("company_id", companyId)
-        .not("card_number", "is", null),
-      data.target,
+    // Paginated: a company can hold more than 1000 card rows, and a plain
+    // select would stop there and miss conflicts past it.
+    const existingRaw = await fetchAllRows<{ rider_id: string; card_number: string }>(
+      ({ from, to }) =>
+        byTarget(
+          supabaseAdmin
+            .from("rider_documents")
+            .select("id, rider_id, card_number")
+            .eq("company_id", companyId)
+            .not("card_number", "is", null),
+          data.target,
+        )
+          .order("id", { ascending: true })
+          .range(from, to),
     );
     const riderById = new Map((ridersRaw ?? []).map((r) => [r.id, r]));
 
@@ -412,7 +420,7 @@ const GroupFileInput = z.object({
 
 export const uploadOperatingCardFile = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => GroupFileInput.parse(d))
+  .inputValidator(zodInput(GroupFileInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveDocumentsCompany(supabase, userId, true);
@@ -477,7 +485,7 @@ const GroupMetaInput = z.object({
 
 export const updateOperatingCardGroup = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => GroupMetaInput.parse(d))
+  .inputValidator(zodInput(GroupMetaInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveDocumentsCompany(supabase, userId, true);
@@ -616,7 +624,7 @@ const GroupDeleteInput = z.object({
 
 export const deleteOperatingCardGroup = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => GroupDeleteInput.parse(d))
+  .inputValidator(zodInput(GroupDeleteInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveDocumentsCompany(supabase, userId, true);
@@ -673,7 +681,7 @@ const RemoveRiderInput = z.object({
 
 export const removeRiderFromOperatingCard = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => RemoveRiderInput.parse(d))
+  .inputValidator(zodInput(RemoveRiderInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const [companyId] = await Promise.all([
@@ -745,7 +753,7 @@ const AddRiderInput = z.object({
 
 export const addRiderToOperatingCard = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => AddRiderInput.parse(d))
+  .inputValidator(zodInput(AddRiderInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveDocumentsCompany(supabase, userId, true);
@@ -907,7 +915,7 @@ const CardFormInput = z.object({
 
 export const uploadOperatingCardForm = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => CardFormInput.parse(d))
+  .inputValidator(zodInput(CardFormInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const companyId = await resolveDocumentsCompany(supabase, userId, true);
@@ -1153,7 +1161,7 @@ const StockCreateInput = z.object({
 
 export const createOperatingCardStock = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => StockCreateInput.parse(d))
+  .inputValidator(zodInput(StockCreateInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const { companyId, supabaseAdmin } = await resolveStockCompany(supabase, userId, true);
@@ -1208,7 +1216,7 @@ const StockUpdateInput = z.object({
 
 export const updateOperatingCardStock = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => StockUpdateInput.parse(d))
+  .inputValidator(zodInput(StockUpdateInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const { companyId, supabaseAdmin } = await resolveStockCompany(supabase, userId, true);
@@ -1252,7 +1260,7 @@ export const updateOperatingCardStock = createServerFn({ method: "POST" })
 
 export const deleteOperatingCardStock = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ cardNumber: z.string().trim().min(1) }).parse(d))
+  .inputValidator(zodInput(z.object({ cardNumber: z.string().trim().min(1) })))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const { companyId, supabaseAdmin } = await resolveStockCompany(
@@ -1274,8 +1282,8 @@ export const deleteOperatingCardStock = createServerFn({ method: "POST" })
 
 export const getOperatingCardStockFileUrl = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z.object({ cardNumber: z.string().trim().min(1), preview: z.boolean().optional() }).parse(d),
+  .inputValidator(
+    zodInput(z.object({ cardNumber: z.string().trim().min(1), preview: z.boolean().optional() })),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;

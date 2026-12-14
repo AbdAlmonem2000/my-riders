@@ -1,3 +1,4 @@
+import { zodInput } from "@/lib/zod-input";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -48,9 +49,9 @@ const ScopeFiltersPatchSchema = z.object({
 
 export const updateDashboardFilters = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
+  .inputValidator(
+    zodInput(
+      z.object({
         scope: z.enum(["daily", "monthly"]),
         // The month this pick belongs to ("<year>-<month>", e.g. "2026-10")
         // — a company's columns can differ month to month, so a pick made
@@ -58,8 +59,8 @@ export const updateDashboardFilters = createServerFn({ method: "POST" })
         // overwritten by, a pick made for another.
         periodKey: z.string().trim().min(1),
         filters: ScopeFiltersPatchSchema,
-      })
-      .parse(d),
+      }),
+    ),
   )
   .handler(async ({ data, context }) => {
     const companyId = await resolveDashboardFiltersCompany(context.supabase, context.userId);
