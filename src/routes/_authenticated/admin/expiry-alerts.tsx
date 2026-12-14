@@ -277,7 +277,7 @@ function RenewDocumentDialog({
         if (storagePath && file) {
           await uploadCardFileFn({
             data: {
-              docType,
+              target: { docType },
               cardNumber: item.cardNumber,
               storagePath,
               fileName: file.name,
@@ -287,7 +287,7 @@ function RenewDocumentDialog({
         } else {
           await updateCardMetaFn({
             data: {
-              docType,
+              target: { docType },
               cardNumber: item.cardNumber,
               plateNumber: item.plateNumber,
               expiryDate,

@@ -9,7 +9,6 @@ import {
   Download,
   Eye,
   FileSpreadsheet,
-  FileText,
   Loader2,
   MoreVertical,
   Pencil,
@@ -270,17 +269,80 @@ function EditCardGroupDialog({
   const updateMetaFn = useServerFn(updateOperatingCardGroup);
   const uploadFileFn = useServerFn(uploadOperatingCardFile);
   const updateStockFn = useServerFn(updateOperatingCardStock);
+  const uploadFormFn = useServerFn(uploadOperatingCardForm);
   const [cardNumber, setCardNumber] = useState(row.cardNumber);
   const [plateNumber, setPlateNumber] = useState(row.plateNumber ?? "");
   const [expiryDate, setExpiryDate] = useState(row.expiryDate ?? "");
   const [file, setFile] = useState<File | null>(null);
+  // The card's form (vehicle_registration), uploaded for every rider on the
+  // card — optional, so the card alone, the form alone, or both can be saved.
+  const [formFile, setFormFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const hasRiders = row.riders.length > 0;
+  const hasForm = row.groups.some((g) => g.formFileRiderId);
   const currentFileName =
     row.stock?.file_name ?? row.groups.find((g) => g.groupFile)?.groupFile?.fileName ?? null;
 
+  const invalidateAll = () => {
+    queryClient.invalidateQueries({ queryKey: ["operating-card-stock"] });
+    queryClient.invalidateQueries({ queryKey: ["operating-cards-docs"] });
+    queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
+    queryClient.invalidateQueries({ queryKey: ["rider-documents-expiring"] });
+    queryClient.invalidateQueries({ queryKey: ["expiry-alerts-docs"] });
+    queryClient.invalidateQueries({ queryKey: ["expiry-alerts-full-riders"] });
+  };
+
+  // Uploads the form once and links it to every rider on the card.
+  const saveForm = async (forCardNumber: string) => {
+    if (!formFile) return;
+    const extMatch = /\.[a-zA-Z0-9]+$/.exec(formFile.name);
+    const safeExt = extMatch ? extMatch[0].toLowerCase() : "";
+    const safeCard = forCardNumber.replace(/[^0-9A-Za-z-]/g, "");
+    const path = `${companyId}/cards/form-${safeCard}-${Date.now()}${safeExt}`;
+    const { error: upErr } = await supabase.storage
+      .from("rider-documents")
+      .upload(path, formFile, { upsert: true });
+    if (upErr) throw new Error(upErr.message);
+    await uploadFormFn({
+      data: {
+        riderIds: [...new Set(row.riders.map((r) => r.riderId))],
+        storagePath: path,
+        fileName: formFile.name,
+      },
+    });
+  };
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // Only the form was picked and nothing about the card changed: save just
+    // the form, without re-checking the card's own fields.
+    const cardChanged =
+      !!file ||
+      cardNumber.trim() !== row.cardNumber ||
+      plateNumber.trim() !== (row.plateNumber ?? "") ||
+      expiryDate !== (row.expiryDate ?? "");
+    if (formFile && !hasAllowedDocExtension(formFile.name)) {
+      return toast.error(t("documents.toastInvalidExtension"));
+    }
+    if (!cardChanged && !formFile) {
+      onOpenChange(false);
+      return;
+    }
+    if (!cardChanged && formFile) {
+      setSaving(true);
+      try {
+        await saveForm(row.cardNumber);
+        toast.success(t("operatingCards.toastFormSaveSuccess"));
+        invalidateAll();
+        onOpenChange(false);
+      } catch (err) {
+        toast.error(errText(err, t("operatingCards.toastFormSaveFailed")));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     if (!cardNumber.trim()) return toast.error(t("documents.toastCardNumberRequired"));
     if (!isValidOperatingCardNumber(cardNumber)) {
       return toast.error(t("documents.toastCardNumberInvalid"));
@@ -354,13 +416,9 @@ function EditCardGroupDialog({
           });
         }
       }
-      queryClient.invalidateQueries({ queryKey: ["operating-card-stock"] });
+      if (formFile && hasRiders) await saveForm(savedCardNumber);
       toast.success(t("operatingCards.toastGroupSaveSuccess"));
-      queryClient.invalidateQueries({ queryKey: ["operating-cards-docs"] });
-      queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
-      queryClient.invalidateQueries({ queryKey: ["rider-documents-expiring"] });
-      queryClient.invalidateQueries({ queryKey: ["expiry-alerts-docs"] });
-      queryClient.invalidateQueries({ queryKey: ["expiry-alerts-full-riders"] });
+      invalidateAll();
       onOpenChange(false);
     } catch (err) {
       toast.error(errText(err, t("operatingCards.toastGroupSaveFailed")));
@@ -414,94 +472,19 @@ function EditCardGroupDialog({
               </p>
             )}
           </div>
-          <div className="flex items-center gap-2 pt-1">
-            <Button type="submit" size="sm" disabled={saving}>
-              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t("admin.save")}
-            </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => onOpenChange(false)}>
-              {t("documents.cancelButton")}
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-// Uploads the card's form (stored as vehicle_registration) once for every
-// rider sharing this card — a plain no-expiry document, same convenience as
-// uploading the card's own file/expiry once instead of per rider.
-function EditCardFormDialog({
-  group,
-  companyId,
-  open,
-  onOpenChange,
-  t,
-}: {
-  group: { cardNumber: string; riders: { riderId: string }[] };
-  companyId: string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  t: (key: TranslationKey) => string;
-}) {
-  const queryClient = useQueryClient();
-  const uploadFormFn = useServerFn(uploadOperatingCardForm);
-  const [file, setFile] = useState<File | null>(null);
-  const [saving, setSaving] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!file) return toast.error(t("documents.toastFileRequired"));
-    if (!hasAllowedDocExtension(file.name)) {
-      return toast.error(t("documents.toastInvalidExtension"));
-    }
-    setSaving(true);
-    try {
-      const extMatch = /\.[a-zA-Z0-9]+$/.exec(file.name);
-      const safeExt = extMatch ? extMatch[0].toLowerCase() : "";
-      const safeCard = group.cardNumber.replace(/[^0-9A-Za-z-]/g, "");
-      const path = `${companyId}/cards/form-${safeCard}-${Date.now()}${safeExt}`;
-      const { error: upErr } = await supabase.storage
-        .from("rider-documents")
-        .upload(path, file, { upsert: true });
-      if (upErr) throw new Error(upErr.message);
-      await uploadFormFn({
-        data: {
-          riderIds: group.riders.map((r) => r.riderId),
-          storagePath: path,
-          fileName: file.name,
-        },
-      });
-      toast.success(t("operatingCards.toastFormSaveSuccess"));
-      queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
-      queryClient.invalidateQueries({ queryKey: ["expiry-alerts-docs"] });
-      queryClient.invalidateQueries({ queryKey: ["expiry-alerts-full-riders"] });
-      onOpenChange(false);
-    } catch (err) {
-      toast.error(errText(err, t("operatingCards.toastFormSaveFailed")));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle dir="ltr">{group.cardNumber}</DialogTitle>
-          <DialogDescription>{t("operatingCards.editFormDesc")}</DialogDescription>
-        </DialogHeader>
-        <form onSubmit={submit} className="space-y-3">
-          <div className="space-y-1.5">
-            <Label className="text-xs">{t("documents.fileLabel")}</Label>
-            <Input
-              ref={fileRef}
-              type="file"
-              accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            />
-          </div>
+          {hasRiders && (
+            <div className="space-y-1.5 border-t pt-3">
+              <Label className="text-xs">{t("operatingCards.formFileLabel")}</Label>
+              <Input
+                type="file"
+                accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                onChange={(e) => setFormFile(e.target.files?.[0] ?? null)}
+              />
+              <p className="text-[11px] text-muted-foreground">
+                {hasForm ? t("operatingCards.formExistsHint") : t("operatingCards.formMissingHint")}
+              </p>
+            </div>
+          )}
           <div className="flex items-center gap-2 pt-1">
             <Button type="submit" size="sm" disabled={saving}>
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t("admin.save")}
@@ -1022,7 +1005,6 @@ function AdminOperatingCards() {
   const [search, setSearch] = useState("");
   const [bulkOpen, setBulkOpen] = useState(false);
   const [editingGroupKey, setEditingGroupKey] = useState<string | null>(null);
-  const [editingFormGroupKey, setEditingFormGroupKey] = useState<string | null>(null);
   const [deletingGroupKey, setDeletingGroupKey] = useState<string | null>(null);
   const [addingToGroupKey, setAddingToGroupKey] = useState<string | null>(null);
   const [removingRider, setRemovingRider] = useState<{
@@ -1444,7 +1426,6 @@ function AdminOperatingCards() {
   };
 
   const editingRow = rows.find((g) => g.key === editingGroupKey) ?? null;
-  const editingFormRow = rows.find((g) => g.key === editingFormGroupKey) ?? null;
   const deletingRow = rows.find((g) => g.key === deletingGroupKey) ?? null;
   // "<row key>::<group key>" — which card, and which of its types (empty for
   // an unassigned card, which gets the main card type).
@@ -1601,15 +1582,6 @@ function AdminOperatingCards() {
           companyId={companyId}
           open={!!editingGroupKey}
           onOpenChange={(v) => setEditingGroupKey(v ? editingGroupKey : null)}
-          t={t}
-        />
-      )}
-      {editingFormRow && companyId && editingFormRow.riders.length > 0 && (
-        <EditCardFormDialog
-          group={editingFormRow}
-          companyId={companyId}
-          open={!!editingFormGroupKey}
-          onOpenChange={(v) => setEditingFormGroupKey(v ? editingFormGroupKey : null)}
           t={t}
         />
       )}
@@ -2044,12 +2016,6 @@ function AdminOperatingCards() {
                                   <DropdownMenuItem onClick={() => setEditingGroupKey(g.key)}>
                                     <Pencil className="h-3.5 w-3.5" />
                                     {t("operatingCards.editGroupButton")}
-                                  </DropdownMenuItem>
-                                )}
-                                {canWrite && g.riders.length > 0 && (
-                                  <DropdownMenuItem onClick={() => setEditingFormGroupKey(g.key)}>
-                                    <FileText className="h-3.5 w-3.5" />
-                                    {t("operatingCards.editFormButton")}
                                   </DropdownMenuItem>
                                 )}
                                 {g.hasFile && (

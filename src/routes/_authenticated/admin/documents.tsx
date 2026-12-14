@@ -31,6 +31,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { StatusBadge } from "@/components/doc-status-badge";
 import { DateInputDMY } from "@/components/date-input-dmy";
 import { AreaFilterPicker } from "@/components/area-filter-picker";
+import { ExtraFilterPickers } from "@/components/extra-filter-picker";
+import {
+  buildExtraFilterOptions,
+  matchesExtraFilter,
+  type ExtraFilterState,
+} from "@/lib/rider-extra-filter";
 import { UserFilterPicker } from "@/components/user-filter-picker";
 import { RiderPhoto } from "@/components/rider-photo";
 import { BulkDocumentsUpload } from "@/components/bulk-documents-upload";
@@ -1493,6 +1499,11 @@ function AdminDocuments() {
   // (e.g. just the Ajeer contract), instead of any of the 10 slots.
   const [missingDocTypeFilter, setMissingDocTypeFilter] = useState<"all" | DocType>("all");
   const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
+  const [extraFilter, setExtraFilter] = useState<ExtraFilterState>({});
+  const extraFilterOptions = useMemo(
+    () => buildExtraFilterOptions(ridersQuery.data ?? []),
+    [ridersQuery.data],
+  );
   const filteredRiders = useMemo(() => {
     const rows = ridersQuery.data ?? [];
     const q = search.trim().toLowerCase();
@@ -1519,6 +1530,7 @@ function AdminDocuments() {
     if (areaFilter.size > 0) {
       result = result.filter((r) => areaFilter.has(r.area?.trim() || ""));
     }
+    result = result.filter((r) => matchesExtraFilter(r.extra, extraFilter));
     return result;
   }, [
     ridersQuery.data,
@@ -1526,6 +1538,7 @@ function AdminDocuments() {
     statusFilter,
     missingDocTypeFilter,
     areaFilter,
+    extraFilter,
     riderStatusCounts,
     cardNumbersByRider,
     docsByRider,
@@ -1710,8 +1723,8 @@ function AdminDocuments() {
           )}
           {ridersQuery.data && ridersQuery.data.length > 0 && (
             <>
-              <div className="mb-3 flex flex-col gap-2 sm:flex-row">
-                <div className="relative flex-1">
+              <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                <div className="relative flex-1 sm:min-w-64">
                   <Search className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={search}
@@ -1770,6 +1783,12 @@ function AdminDocuments() {
                     t={t}
                   />
                 )}
+                <ExtraFilterPickers
+                  options={extraFilterOptions}
+                  state={extraFilter}
+                  onChange={setExtraFilter}
+                  t={t}
+                />
               </div>
               {filteredRiders.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">

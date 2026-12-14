@@ -47,6 +47,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { AreaFilterPicker } from "@/components/area-filter-picker";
+import { ExtraFilterPickers } from "@/components/extra-filter-picker";
+import {
+  buildExtraFilterOptions,
+  matchesExtraFilter,
+  type ExtraFilterState,
+} from "@/lib/rider-extra-filter";
 import { UserFilterPicker } from "@/components/user-filter-picker";
 import {
   AlertDialog,
@@ -916,6 +922,11 @@ function AdminRiders() {
   const rosterFileRef = useRef<HTMLInputElement>(null);
   const [riderSearch, setRiderSearch] = useState("");
   const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
+  const [extraFilter, setExtraFilter] = useState<ExtraFilterState>({});
+  const extraFilterOptions = useMemo(
+    () => buildExtraFilterOptions(ridersQuery.data ?? []),
+    [ridersQuery.data],
+  );
   const [blockingRiderId, setBlockingRiderId] = useState<string | null>(null);
   const [pwRiderId, setPwRiderId] = useState<string | null>(null);
   const [rosterDeleting, setRosterDeleting] = useState(false);
@@ -1045,8 +1056,9 @@ function AdminRiders() {
     if (areaFilter.size > 0) {
       result = result.filter((r) => areaFilter.has(r.area?.trim() || ""));
     }
+    result = result.filter((r) => matchesExtraFilter(r.extra, extraFilter));
     return result;
-  }, [ridersQuery.data, riderSearch, areaFilter]);
+  }, [ridersQuery.data, riderSearch, areaFilter, extraFilter]);
 
   const allVisibleSelected =
     filteredRiders.length > 0 && filteredRiders.every((r) => selectedIds.has(r.id));
@@ -1446,8 +1458,8 @@ function AdminRiders() {
             )}
             {ridersQuery.data && ridersQuery.data.length > 0 && (
               <>
-                <div className="mb-3 flex flex-col gap-2 sm:flex-row">
-                  <div className="relative flex-1">
+                <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                  <div className="relative flex-1 sm:min-w-64">
                     <Search className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                     <Input
                       value={riderSearch}
@@ -1470,6 +1482,12 @@ function AdminRiders() {
                       t={t}
                     />
                   )}
+                  <ExtraFilterPickers
+                    options={extraFilterOptions}
+                    state={extraFilter}
+                    onChange={setExtraFilter}
+                    t={t}
+                  />
                 </div>
                 {canEditRiders && filteredRiders.length > 0 && (
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2">

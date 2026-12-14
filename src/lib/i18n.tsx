@@ -925,6 +925,8 @@ const dict = {
     en: "Pick an area from the list or type a new one",
   },
   "admin.riderExtraLabel": { ar: "بيانات إضافية", en: "Extra data" },
+  "admin.extraFilterAll": { ar: "الكل", en: "All" },
+  "admin.extraFilterClear": { ar: "مسح فلاتر البيانات الإضافية", en: "Clear extra-data filters" },
   "admin.riderExtraKeyPlaceholder": { ar: "اسم الحقل", en: "Field name" },
   "admin.riderExtraValuePlaceholder": { ar: "القيمة", en: "Value" },
   "admin.riderFormNeedIdentifier": {
@@ -1424,7 +1426,7 @@ const dict = {
   "documents.type.personal_photo": { ar: "الصورة الشخصية", en: "Personal photo" },
   "documents.type.ajeer_contract": { ar: "عقد اجير تشارك", en: "Ajeer contract" },
 
-  "documents.statusOk": { ar: "سليم", en: "Valid" },
+  "documents.statusOk": { ar: "نشط", en: "Active" },
   "documents.noteToggle": { ar: "إضافة نص مع المستند", en: "Add text with the document" },
   "documents.notePlaceholder": {
     ar: "مثلاً رقم الوثيقة أو أي ملاحظة",
@@ -1696,8 +1698,20 @@ const dict = {
   },
   "operatingCards.editGroupButton": { ar: "تعديل الكرت", en: "Edit card" },
   "operatingCards.editGroupDesc": {
-    ar: "التعديل هنا بيتطبق على كل المناديب المرتبطين بنفس رقم الكرت",
-    en: "Changes here apply to every rider linked to this card number",
+    ar: "التعديل هنا بيتطبق على كل المناديب المرتبطين بنفس رقم الكرت — تقدر تعدّل الكرت بس، أو الاستمارة بس، أو الاتنين",
+    en: "Changes here apply to every rider linked to this card number — edit the card, the form, or both",
+  },
+  "operatingCards.formFileLabel": {
+    ar: "الاستمارة (JPG أو PNG أو PDF)",
+    en: "Form (JPG, PNG or PDF)",
+  },
+  "operatingCards.formExistsHint": {
+    ar: "فيه استمارة مرفوعة — اختار ملف جديد لو عايز تستبدلها، أو سيبها فاضية",
+    en: "A form is already uploaded — pick a new file to replace it, or leave empty",
+  },
+  "operatingCards.formMissingHint": {
+    ar: "مفيش استمارة مرفوعة لسه",
+    en: "No form uploaded yet",
   },
   "operatingCards.editFormButton": { ar: "تعديل الاستمارة", en: "Edit the form" },
   "operatingCards.editFormDesc": {
