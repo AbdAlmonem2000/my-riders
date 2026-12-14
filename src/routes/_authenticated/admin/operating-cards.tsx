@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { shrinkImageForUpload } from "@/lib/shrink-image";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -292,25 +293,30 @@ function EditCardGroupDialog({
     queryClient.invalidateQueries({ queryKey: ["expiry-alerts-full-riders"] });
   };
 
-  // Uploads the form once and links it to every rider on the card.
-  const saveForm = async (forCardNumber: string) => {
-    if (!formFile) return;
-    const extMatch = /\.[a-zA-Z0-9]+$/.exec(formFile.name);
+  // Puts a file in storage (a large photo is shrunk first) and returns
+  // where it went and the name it was saved under.
+  const putFile = async (f: File, prefix: string, forCardNumber: string) => {
+    const ready = await shrinkImageForUpload(f);
+    const extMatch = /\.[a-zA-Z0-9]+$/.exec(ready.name);
     const safeExt = extMatch ? extMatch[0].toLowerCase() : "";
     const safeCard = forCardNumber.replace(/[^0-9A-Za-z-]/g, "");
-    const path = `${companyId}/cards/form-${safeCard}-${Date.now()}${safeExt}`;
+    const path = `${companyId}/cards/${prefix}-${safeCard}-${Date.now()}${safeExt}`;
     const { error: upErr } = await supabase.storage
       .from("rider-documents")
-      .upload(path, formFile, { upsert: true });
+      .upload(path, ready, { upsert: true });
     if (upErr) throw new Error(upErr.message);
-    await uploadFormFn({
+    return { path, name: ready.name };
+  };
+
+  // Links an uploaded form to every rider on the card.
+  const linkForm = (stored: { path: string; name: string }) =>
+    uploadFormFn({
       data: {
         riderIds: [...new Set(row.riders.map((r) => r.riderId))],
-        storagePath: path,
-        fileName: formFile.name,
+        storagePath: stored.path,
+        fileName: stored.name,
       },
     });
-  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -331,7 +337,7 @@ function EditCardGroupDialog({
     if (!cardChanged && formFile) {
       setSaving(true);
       try {
-        await saveForm(row.cardNumber);
+        await linkForm(await putFile(formFile, "form", row.cardNumber));
         toast.success(t("operatingCards.toastFormSaveSuccess"));
         invalidateAll();
         onOpenChange(false);
@@ -360,62 +366,64 @@ function EditCardGroupDialog({
     setSaving(true);
     try {
       const savedCardNumber = cardNumber.trim();
-      let path: string | null = null;
-      if (file) {
-        const extMatch = /\.[a-zA-Z0-9]+$/.exec(file.name);
-        const safeExt = extMatch ? extMatch[0].toLowerCase() : "";
-        const safeCard = savedCardNumber.replace(/[^0-9A-Za-z-]/g, "");
-        const kind = row.primary?.docType ?? "stock";
-        path = `${companyId}/cards/${kind}-${safeCard}-${Date.now()}${safeExt}`;
-        const { error: upErr } = await supabase.storage
-          .from("rider-documents")
-          .upload(path, file, { upsert: true });
-        if (upErr) throw new Error(upErr.message);
-      }
+      const renumber = savedCardNumber !== row.cardNumber;
+      // Both files go up together.
+      const [storedCard, storedForm] = await Promise.all([
+        file ? putFile(file, row.primary?.docType ?? "stock", savedCardNumber) : null,
+        formFile && hasRiders ? putFile(formFile, "form", savedCardNumber) : null,
+      ]);
 
       if (row.groups.length === 0) {
         await updateStockFn({
           data: {
             cardNumber: row.cardNumber,
-            newCardNumber: savedCardNumber !== row.cardNumber ? savedCardNumber : null,
+            newCardNumber: renumber ? savedCardNumber : null,
             plateNumber: plateNumber.trim(),
             expiryDate,
-            storagePath: path,
-            fileName: file?.name ?? null,
+            storagePath: storedCard?.path ?? null,
+            fileName: storedCard?.name ?? null,
           },
         });
       }
-      if (row.primary) {
-        // One call for every type on this number, so a renumber moves the
-        // main card and its extra documents together or not at all.
+      // Card details: only when something the file upload below doesn't
+      // already set has changed (the number, the plate, or the expiry with
+      // no new file). One call for every type on this number, so a renumber
+      // moves the main card and its extra documents together or not at all.
+      const metaNeeded =
+        renumber ||
+        plateNumber.trim() !== (row.plateNumber ?? "") ||
+        (!storedCard && expiryDate !== (row.expiryDate ?? ""));
+      if (row.primary && metaNeeded) {
         await updateMetaFn({
           data: {
             target: groupTarget(row.primary),
             cardNumber: row.cardNumber,
-            newCardNumber: savedCardNumber !== row.cardNumber ? savedCardNumber : null,
+            newCardNumber: renumber ? savedCardNumber : null,
             plateNumber: plateNumber.trim() || null,
             expiryDate: expiryDate || null,
             allTypes: true,
           },
         });
       }
-      for (const group of row.groups) {
-        if (file && path) {
-          // The rename above (if any) already moved every row to the new
-          // card number, so the file upload — which matches rows by
-          // card_number — has to target that same new number.
-          await uploadFileFn({
-            data: {
-              target: groupTarget(group),
-              cardNumber: savedCardNumber,
-              storagePath: path,
-              fileName: file.name,
-              expiryDate,
-            },
-          });
-        }
-      }
-      if (formFile && hasRiders) await saveForm(savedCardNumber);
+      // The card file for every type on the number, and the form, together.
+      // The rename above (if any) already moved every row to the new number,
+      // so the file is matched by that new number.
+      await Promise.all([
+        ...(storedCard
+          ? row.groups.map((group) =>
+              uploadFileFn({
+                data: {
+                  target: groupTarget(group),
+                  cardNumber: savedCardNumber,
+                  storagePath: storedCard.path,
+                  fileName: storedCard.name,
+                  expiryDate,
+                },
+              }),
+            )
+          : []),
+        storedForm ? linkForm(storedForm) : null,
+      ]);
       toast.success(t("operatingCards.toastGroupSaveSuccess"));
       invalidateAll();
       onOpenChange(false);

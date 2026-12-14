@@ -110,23 +110,24 @@ async function assertOperatingCardsAccess(
   userId: string,
   extra?: "upload" | "delete",
 ) {
-  const { data: role } = await supabase.rpc("get_member_role", { _user_id: userId });
+  // All asked at once (they only depend on the user), instead of one after
+  // another — this runs before every operating-card action.
+  const [{ data: role }, { data: access }, { data: extraAccess }] = await Promise.all([
+    supabase.rpc("get_member_role", { _user_id: userId }),
+    supabase.rpc("get_member_operating_cards_access", { _user_id: userId }),
+    extra === "upload"
+      ? supabase.rpc("get_member_operating_cards_upload_access", { _user_id: userId })
+      : extra === "delete"
+        ? supabase.rpc("get_member_operating_cards_delete_access", { _user_id: userId })
+        : Promise.resolve({ data: true }),
+  ]);
   if (role !== "user") return;
-  const { data: access } = await supabase.rpc("get_member_operating_cards_access", {
-    _user_id: userId,
-  });
   if (!access) throw new Error("غير مصرح: ليس لديك صلاحية الوصول لكروت التشغيل");
-  if (extra === "upload") {
-    const { data: uploadAccess } = await supabase.rpc("get_member_operating_cards_upload_access", {
-      _user_id: userId,
-    });
-    if (!uploadAccess) throw new Error("غير مصرح: ليس لديك صلاحية رفع شيت كروت التشغيل");
+  if (extra === "upload" && !extraAccess) {
+    throw new Error("غير مصرح: ليس لديك صلاحية رفع شيت كروت التشغيل");
   }
-  if (extra === "delete") {
-    const { data: deleteAccess } = await supabase.rpc("get_member_operating_cards_delete_access", {
-      _user_id: userId,
-    });
-    if (!deleteAccess) throw new Error("غير مصرح: ليس لديك صلاحية حذف كرت التشغيل");
+  if (extra === "delete" && !extraAccess) {
+    throw new Error("غير مصرح: ليس لديك صلاحية حذف كرت التشغيل");
   }
 }
 
@@ -140,8 +141,10 @@ export const listCustomOperatingCardLabels = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const { supabase, userId } = context;
-    const companyId = await resolveDocumentsCompany(supabase, userId, false);
-    await assertOperatingCardsAccess(supabase, userId);
+    const [companyId] = await Promise.all([
+      resolveDocumentsCompany(supabase, userId, false),
+      assertOperatingCardsAccess(supabase, userId),
+    ]);
 
     const rows = await fetchAllRows<{ label: string | null }>(({ from, to }) =>
       supabase
@@ -180,8 +183,10 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
   .inputValidator(zodInput(BulkInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    const companyId = await resolveDocumentsCompany(supabase, userId, true);
-    await assertOperatingCardsAccess(supabase, userId, "upload");
+    const [companyId] = await Promise.all([
+      resolveDocumentsCompany(supabase, userId, true),
+      assertOperatingCardsAccess(supabase, userId, "upload"),
+    ]);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     // Every rider referenced, resolved by Iqama number against the full
@@ -423,8 +428,10 @@ export const uploadOperatingCardFile = createServerFn({ method: "POST" })
   .inputValidator(zodInput(GroupFileInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    const companyId = await resolveDocumentsCompany(supabase, userId, true);
-    await assertOperatingCardsAccess(supabase, userId);
+    const [companyId] = await Promise.all([
+      resolveDocumentsCompany(supabase, userId, true),
+      assertOperatingCardsAccess(supabase, userId),
+    ]);
 
     if (!isValidExpiryDate(data.expiryDate)) {
       throw new Error("تاريخ الانتهاء غير صحيح");
@@ -488,8 +495,10 @@ export const updateOperatingCardGroup = createServerFn({ method: "POST" })
   .inputValidator(zodInput(GroupMetaInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    const companyId = await resolveDocumentsCompany(supabase, userId, true);
-    await assertOperatingCardsAccess(supabase, userId);
+    const [companyId] = await Promise.all([
+      resolveDocumentsCompany(supabase, userId, true),
+      assertOperatingCardsAccess(supabase, userId),
+    ]);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     if (data.expiryDate && !isValidExpiryDate(data.expiryDate)) {
@@ -627,8 +636,10 @@ export const deleteOperatingCardGroup = createServerFn({ method: "POST" })
   .inputValidator(zodInput(GroupDeleteInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    const companyId = await resolveDocumentsCompany(supabase, userId, true);
-    await assertOperatingCardsAccess(supabase, userId, "delete");
+    const [companyId] = await Promise.all([
+      resolveDocumentsCompany(supabase, userId, true),
+      assertOperatingCardsAccess(supabase, userId, "delete"),
+    ]);
 
     const existingResult: { data: { rider_id: string; storage_path: string | null }[] | null } =
       await byTarget(
@@ -756,8 +767,10 @@ export const addRiderToOperatingCard = createServerFn({ method: "POST" })
   .inputValidator(zodInput(AddRiderInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    const companyId = await resolveDocumentsCompany(supabase, userId, true);
-    await assertOperatingCardsAccess(supabase, userId);
+    const [companyId] = await Promise.all([
+      resolveDocumentsCompany(supabase, userId, true),
+      assertOperatingCardsAccess(supabase, userId),
+    ]);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     const { data: rider } = await supabase
@@ -918,8 +931,10 @@ export const uploadOperatingCardForm = createServerFn({ method: "POST" })
   .inputValidator(zodInput(CardFormInput))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    const companyId = await resolveDocumentsCompany(supabase, userId, true);
-    await assertOperatingCardsAccess(supabase, userId);
+    const [companyId] = await Promise.all([
+      resolveDocumentsCompany(supabase, userId, true),
+      assertOperatingCardsAccess(supabase, userId),
+    ]);
 
     const { data: riders } = await supabase
       .from("riders")
@@ -1021,8 +1036,10 @@ async function resolveStockCompany(
   write: boolean,
   extra?: "delete",
 ) {
-  const companyId = await resolveDocumentsCompany(supabase, userId, write);
-  await assertOperatingCardsAccess(supabase, userId, extra);
+  const [companyId] = await Promise.all([
+    resolveDocumentsCompany(supabase, userId, write),
+    assertOperatingCardsAccess(supabase, userId, extra),
+  ]);
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data: company } = await supabaseAdmin
     .from("companies")

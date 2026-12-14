@@ -54,7 +54,17 @@ export async function resolveDocumentsCompany(
   userId: string,
   requireFullAccess: boolean,
 ): Promise<string> {
-  const { data: companyId } = await supabase.rpc("get_member_company", { _user_id: userId });
+  // The user-only lookups are asked together; only the company's active
+  // check has to wait for the company id. Runs before every documents action.
+  const [{ data: companyId }, { data: role }, { data: access }] = await Promise.all([
+    supabase.rpc("get_member_company", { _user_id: userId }),
+    requireFullAccess
+      ? supabase.rpc("get_member_role", { _user_id: userId })
+      : Promise.resolve({ data: null }),
+    requireFullAccess
+      ? supabase.rpc("get_member_documents_access", { _user_id: userId })
+      : Promise.resolve({ data: null }),
+  ]);
   if (!companyId) throw new Error("هذا الحساب غير مرتبط بشركة");
   const { data: isActive } = await supabase.rpc("is_company_active", {
     _company_id: companyId,
@@ -62,16 +72,8 @@ export async function resolveDocumentsCompany(
   if (!isActive) {
     throw new Error("هذا الحساب موقوف مؤقتًا من قبل الإدارة، تواصل معهم لإعادة التفعيل");
   }
-  if (requireFullAccess) {
-    const { data: role } = await supabase.rpc("get_member_role", { _user_id: userId });
-    if (role === "user") {
-      const { data: access } = await supabase.rpc("get_member_documents_access", {
-        _user_id: userId,
-      });
-      if (access !== "full") {
-        throw new Error("غير مصرح: صلاحيتك على المستندات للعرض والتنزيل فقط");
-      }
-    }
+  if (requireFullAccess && role === "user" && access !== "full") {
+    throw new Error("غير مصرح: صلاحيتك على المستندات للعرض والتنزيل فقط");
   }
   return companyId as string;
 }

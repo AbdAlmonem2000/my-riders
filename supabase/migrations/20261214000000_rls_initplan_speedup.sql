@@ -14,8 +14,13 @@
 DO $$
 DECLARE
   p record;
+  -- Functions returning one plain value.
   fn_re constant text :=
-    '(?<!SELECT )((public\.)?(is_super_admin|get_user_company|get_member_company|get_member_role|get_member_allowed_areas|get_member_allowed_riders|has_role)\(auth\.uid\(\)(, ''[^'']*''::[a-z_.]+)?\))';
+    '(?<!SELECT )((public\.)?(is_super_admin|get_user_company|get_member_company|get_member_role|has_role|get_member_[a-z_]+_access)\(auth\.uid\(\)(, ''[^'']*''::[a-z_.]+)?\))';
+  -- Functions returning an array: the wrapped call gets an explicit cast,
+  -- otherwise "x = ANY ((SELECT f()))" reads as a set of rows, not an array.
+  areas_re constant text := '(?<!SELECT )((public\.)?get_member_allowed_areas\(auth\.uid\(\)\))';
+  riders_re constant text := '(?<!SELECT )((public\.)?get_member_allowed_riders\(auth\.uid\(\)\))';
   new_qual text;
   new_check text;
   changed int := 0;
@@ -25,10 +30,18 @@ BEGIN
     FROM pg_policies
     WHERE schemaname = 'public'
   LOOP
-    new_qual := CASE WHEN p.qual IS NULL THEN NULL
-                     ELSE regexp_replace(p.qual, fn_re, '( SELECT \1)', 'g') END;
-    new_check := CASE WHEN p.with_check IS NULL THEN NULL
-                      ELSE regexp_replace(p.with_check, fn_re, '( SELECT \1)', 'g') END;
+    new_qual := p.qual;
+    new_check := p.with_check;
+    IF new_qual IS NOT NULL THEN
+      new_qual := regexp_replace(new_qual, fn_re, '( SELECT \1)', 'g');
+      new_qual := regexp_replace(new_qual, areas_re, '(( SELECT \1)::text[])', 'g');
+      new_qual := regexp_replace(new_qual, riders_re, '(( SELECT \1)::uuid[])', 'g');
+    END IF;
+    IF new_check IS NOT NULL THEN
+      new_check := regexp_replace(new_check, fn_re, '( SELECT \1)', 'g');
+      new_check := regexp_replace(new_check, areas_re, '(( SELECT \1)::text[])', 'g');
+      new_check := regexp_replace(new_check, riders_re, '(( SELECT \1)::uuid[])', 'g');
+    END IF;
     IF new_qual IS DISTINCT FROM p.qual THEN
       EXECUTE format('ALTER POLICY %I ON %I.%I USING (%s)',
                      p.policyname, p.schemaname, p.tablename, new_qual);
