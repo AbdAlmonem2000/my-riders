@@ -235,7 +235,7 @@ export function DeductionsReport({
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
         <CardTitle className="flex items-center gap-2 text-base">
           {t("invoices.rowsTitle")}
-          <RiderCount shown={rows.length} total={data.rows.length} t={t} />
+          <RiderCount shown={rows.length} t={t} />
         </CardTitle>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">

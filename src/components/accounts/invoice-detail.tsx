@@ -1082,7 +1082,7 @@ export function InvoiceDetail({
                   <div>
                     <CardTitle className="flex items-center gap-2 text-base">
                       {t("invoices.rowsTitle")}
-                      <RiderCount shown={filteredRows.length} total={rows.length} t={t} />
+                      <RiderCount shown={filteredRows.length} t={t} />
                     </CardTitle>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">

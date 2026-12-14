@@ -312,7 +312,7 @@ export function DashboardRidersTable({
           <Users className="h-4 w-4 text-primary" />
           {t("admin.dashboardAllRidersTitle")}
           <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-            {rows.length}
+            {sorted.length}
           </span>
         </div>
         {availableColumns.length > 0 && (

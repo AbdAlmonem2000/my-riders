@@ -720,7 +720,7 @@ function DeductionListView({
             <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
               <CardTitle className="flex items-center gap-2 text-base">
                 {t("invoices.rowsTitle")}
-                <RiderCount shown={rows.length} total={detailQuery.data.rows.length} t={t} />
+                <RiderCount shown={rows.length} t={t} />
               </CardTitle>
               <div className="flex flex-wrap items-center gap-2">
                 {canEdit && (

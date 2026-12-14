@@ -1351,7 +1351,7 @@ function AdminRiders() {
             <div className="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm font-medium">
                 {t("admin.registeredRidersTitle")}{" "}
-                <span className="text-muted-foreground">({ridersQuery.data?.length ?? 0})</span>
+                <span className="text-muted-foreground">({filteredRiders.length})</span>
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <ViewModeToggle mode={viewMode} onChange={setViewMode} />

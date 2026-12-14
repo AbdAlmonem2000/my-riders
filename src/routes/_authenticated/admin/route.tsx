@@ -770,7 +770,7 @@ function AdminLayout() {
       </div>
 
       <header className="relative border-b bg-background">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-3 sm:gap-3 sm:px-6 sm:py-4">
+        <div className="mx-auto flex max-w-[1920px] items-center justify-between gap-2 px-3 py-3 sm:gap-3 sm:px-4 sm:py-4">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3 md:gap-4">
             <MobileNavDrawer title={companyName ?? t("admin.headerTitle")}>
               {visibleNavTabs.map((tab) => renderNavEntry(tab, false))}
@@ -833,7 +833,7 @@ function AdminLayout() {
         </div>
       </header>
 
-      <div className="relative mx-auto max-w-7xl gap-6 p-4 md:flex md:items-start md:p-6">
+      <div className="relative mx-auto max-w-[1920px] gap-4 p-3 md:flex md:items-start md:p-4">
         <aside
           className={`hidden shrink-0 overflow-hidden transition-[width] duration-300 ease-in-out md:sticky md:top-6 md:block ${
             sidebarOpen ? "md:w-56" : "md:w-14"

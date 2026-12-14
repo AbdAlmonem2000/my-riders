@@ -40,24 +40,18 @@ export function AccountsPageHeader({
   );
 }
 
-// "عدد المناديب: 12" (or "12 من 40" while a filter/search narrows it).
+// "عدد المناديب: 12" — always the count after any filter/search.
 export function RiderCount({
   shown,
-  total,
   t,
 }: {
   shown: number;
-  total?: number;
   t: (key: import("@/lib/i18n").TranslationKey) => string;
 }) {
   return (
     <span className="inline-flex items-center rounded-md bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground">
       {t("invoices.riderCountShort")}:{" "}
-      <span className="ms-1 font-semibold text-foreground">
-        {total !== undefined && total !== shown
-          ? `${shown.toLocaleString()} / ${total.toLocaleString()}`
-          : shown.toLocaleString()}
-      </span>
+      <span className="ms-1 font-semibold text-foreground">{shown.toLocaleString()}</span>
     </span>
   );
 }

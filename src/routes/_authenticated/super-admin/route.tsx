@@ -149,7 +149,7 @@ function SuperAdminLayout() {
       </div>
 
       <header className="relative border-b bg-background">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
+        <div className="mx-auto flex max-w-[1920px] items-center justify-between px-4 py-4">
           <div className="flex items-center gap-3">
             <MobileNavDrawer title={t("superAdmin.headerTitle")}>{navLinks}</MobileNavDrawer>
             <div>
@@ -164,7 +164,7 @@ function SuperAdminLayout() {
         </div>
       </header>
 
-      <div className="relative mx-auto max-w-7xl gap-6 p-4 md:flex md:items-start md:p-6">
+      <div className="relative mx-auto max-w-[1920px] gap-4 p-3 md:flex md:items-start md:p-4">
         <aside className="hidden shrink-0 md:sticky md:top-6 md:block md:w-56">
           <nav className="flex flex-col gap-1 p-1">{navLinks}</nav>
         </aside>

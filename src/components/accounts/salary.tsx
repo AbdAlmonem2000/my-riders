@@ -4,6 +4,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import { toast } from "sonner";
 import {
   ArrowRight,
+  ChevronDown,
   Columns3,
   Download,
   Loader2,
@@ -753,6 +754,8 @@ export function MonthlySummaryView({
   const onSort = (key: string) => setSort((s) => nextSort(s, key));
 
   const [search, setSearch] = useState("");
+  // The month's deduction controls start folded away; opened on demand.
+  const [deductionsOpen, setDeductionsOpen] = useState(false);
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [excludedRows, setExcludedRows] = useState<Set<string>>(new Set());
   const [extraColumns, setExtraColumns] = useState<Set<string>>(new Set());
@@ -1390,6 +1393,15 @@ export function MonthlySummaryView({
                 ` ← ${t("invoices.leftoverToDebtShort")}`}
               {cell.isManual && ` · ${t("invoices.manualBadge")}`}
             </div>
+            <div className="text-[10px] whitespace-nowrap text-muted-foreground">
+              {t("invoices.netSalaryLabel")}{" "}
+              <span
+                dir="ltr"
+                className={`font-semibold ${r.net < 0 ? "text-destructive" : "text-emerald-700 dark:text-emerald-400"}`}
+              >
+                {round2(r.net).toLocaleString()}
+              </span>
+            </div>
           </>
         ) : (
           <span className="px-2 text-xs text-muted-foreground">—</span>
@@ -1788,14 +1800,33 @@ export function MonthlySummaryView({
 
               {(deductionsQuery.data?.lists ?? []).length > 0 && (
                 <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2 text-base">
-                      <MinusCircle className="h-4 w-4 text-destructive" />
-                      {t("invoices.monthDeductionsTitle")}
-                    </CardTitle>
-                    <CardDescription>{t("invoices.monthDeductionsDesc")}</CardDescription>
+                  <CardHeader className="p-0">
+                    <button
+                      type="button"
+                      onClick={() => setDeductionsOpen((o) => !o)}
+                      aria-expanded={deductionsOpen}
+                      className="flex w-full items-start justify-between gap-3 rounded-xl p-6 text-start transition-colors hover:bg-accent/40"
+                    >
+                      <div className="space-y-1.5">
+                        <CardTitle className="flex items-center gap-2 text-base">
+                          <MinusCircle className="h-4 w-4 text-destructive" />
+                          {t("invoices.monthDeductionsTitle")}
+                          <Badge variant="secondary" className="font-normal">
+                            {t("invoices.deductionAppliedBadge")}{" "}
+                            {deductionsQuery.data!.lists.filter((l) => l.applied).length} /{" "}
+                            {deductionsQuery.data!.lists.length}
+                          </Badge>
+                        </CardTitle>
+                        <CardDescription>{t("invoices.monthDeductionsDesc")}</CardDescription>
+                      </div>
+                      <ChevronDown
+                        className={`mt-1 h-5 w-5 shrink-0 text-muted-foreground transition-transform duration-200 ${
+                          deductionsOpen ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
                   </CardHeader>
-                  <CardContent className="space-y-2">
+                  <CardContent className={`space-y-2 ${deductionsOpen ? "" : "hidden"}`}>
                     {deductionsQuery.data!.lists.map((l) => (
                       <MonthDeductionControl
                         key={`${l.id}:${l.applied}:${l.percent ?? ""}`}
@@ -1816,7 +1847,7 @@ export function MonthlySummaryView({
                   <div>
                     <CardTitle className="flex items-center gap-2 text-base">
                       {t("invoices.monthSummaryTitle")}
-                      <RiderCount shown={visibleRows.length} total={salaryRows.length} t={t} />
+                      <RiderCount shown={visibleRows.length} t={t} />
                     </CardTitle>
                     <CardDescription>{t("invoices.monthSummaryDesc")}</CardDescription>
                   </div>
