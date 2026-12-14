@@ -206,13 +206,17 @@ export function StatTile({
   value,
   tone,
   strong,
+  split,
 }: {
   label: string;
   value: number;
   tone?: "add" | "deduct" | "neutral";
   strong?: boolean;
+  // A deduction's total split into what was collected and what was carried.
+  split?: { collectedLabel: string; collected: number; carriedLabel: string; carried: number };
 }) {
   const color = tone === "deduct" ? "text-destructive" : tone === "add" ? "text-emerald-600" : "";
+  const fmt = (n: number) => (Math.round(n * 100) / 100).toLocaleString();
   return (
     <div
       className={`rounded-md border px-3 py-2 ${strong ? "border-primary/40 bg-primary/5" : ""}`}
@@ -221,8 +225,24 @@ export function StatTile({
         {label}
       </div>
       <div className={`font-bold ${color}`} dir="ltr">
-        {(Math.round(value * 100) / 100).toLocaleString()}
+        {fmt(value)}
       </div>
+      {split && (
+        <div className="mt-1 space-y-0.5 border-t pt-1 text-[11px] leading-tight">
+          <div className="flex justify-between gap-2">
+            <span className="text-muted-foreground">{split.collectedLabel}</span>
+            <span dir="ltr" className="font-semibold text-emerald-700">
+              {fmt(split.collected)}
+            </span>
+          </div>
+          <div className="flex justify-between gap-2">
+            <span className="text-muted-foreground">{split.carriedLabel}</span>
+            <span dir="ltr" className="font-semibold text-amber-600">
+              {fmt(split.carried)}
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

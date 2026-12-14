@@ -1177,6 +1177,17 @@ export function MonthlySummaryView({
   // deduction lists applied this month), their totals, and the net paid.
   // An invoice's own internal deduction columns are already inside its
   // total and are not broken out here — that's the invoice's own summary.
+  // "collected / carried" under a deduction tile — only when part was carried.
+  const splitOf = (total: number, carried: number) =>
+    carried > 0.005
+      ? {
+          collectedLabel: t("invoices.statsCollected"),
+          collected: total - carried,
+          carriedLabel: t("invoices.statsCarried"),
+          carried,
+        }
+      : undefined;
+
   const quickTotals = useMemo(() => {
     const data = summaryQuery.data;
     const invoicesTotal = (data?.invoiceStats ?? []).reduce((s, x) => s + x.total, 0);
@@ -1192,12 +1203,50 @@ export function MonthlySummaryView({
     }
     const listsTotal = appliedLists.reduce((s, l) => s + (deductionTotals[l.id] ?? 0), 0);
     const net = salaryRows.reduce((s, r) => s + r.net, 0);
+
+    // A rider whose salary came out negative didn't pay all their deductions:
+    // the shortfall is carried to a later month. It's shared across that
+    // rider's deductions in proportion to each one, so every deduction shows
+    // how much of it was actually collected and how much was carried.
+    // Keys: "sc:<columnId>" and "ded:<listId>".
+    const carried: Record<string, number> = {};
+    let carriedTotal = 0;
+    let paidNet = 0;
+    const dedRole = new Set(
+      (data?.summaryColumns ?? []).filter((c) => c.role === "deduction").map((c) => c.id),
+    );
+    for (const r of salaryRows) {
+      if (r.net >= 0) {
+        paidNet += r.net;
+        continue;
+      }
+      const shortfall = -r.net;
+      carriedTotal += shortfall;
+      const parts: [string, number][] = [];
+      for (const id of dedRole) {
+        const v = r.summaryValues[id] ?? 0;
+        if (v > 0) parts.push([`sc:${id}`, v]);
+      }
+      for (const l of appliedLists) {
+        const v = r.deductions[l.id]?.amount ?? 0;
+        if (v > 0) parts.push([`ded:${l.id}`, v]);
+      }
+      const owed = parts.reduce((s, [, v]) => s + v, 0);
+      if (owed <= 0) continue;
+      const share = Math.min(1, shortfall / owed);
+      for (const [k, v] of parts) carried[k] = (carried[k] ?? 0) + v * share;
+    }
+    const carriedDeductions = Object.values(carried).reduce((s, v) => s + v, 0);
     return {
       invoicesTotal,
       summaryTotals,
       manualAdditions,
       allDeductions: manualDeductions + listsTotal,
+      collectedDeductions: manualDeductions + listsTotal - carriedDeductions,
+      carried,
+      carriedTotal,
       net,
+      paidNet,
     };
   }, [summaryQuery.data, salaryRows, appliedLists, deductionTotals]);
 
@@ -1678,6 +1727,14 @@ export function MonthlySummaryView({
                             label={`${sc.columnName} (${roleSign(sc.role)})`}
                             value={quickTotals.summaryTotals[sc.id] ?? 0}
                             tone={sc.role === "deduction" ? "deduct" : "add"}
+                            split={
+                              sc.role === "deduction"
+                                ? splitOf(
+                                    quickTotals.summaryTotals[sc.id] ?? 0,
+                                    quickTotals.carried[`sc:${sc.id}`] ?? 0,
+                                  )
+                                : undefined
+                            }
                           />
                         ))}
                         {appliedLists.map((l) => (
@@ -1686,6 +1743,10 @@ export function MonthlySummaryView({
                             label={`${l.name} (−)`}
                             value={deductionTotals[l.id] ?? 0}
                             tone="deduct"
+                            split={splitOf(
+                              deductionTotals[l.id] ?? 0,
+                              quickTotals.carried[`ded:${l.id}`] ?? 0,
+                            )}
                           />
                         ))}
                       </StatGroup>
@@ -1702,10 +1763,22 @@ export function MonthlySummaryView({
                         label={t("invoices.statsDeductionsTotal")}
                         value={quickTotals.allDeductions}
                         tone="deduct"
+                        split={splitOf(
+                          quickTotals.allDeductions,
+                          quickTotals.allDeductions - quickTotals.collectedDeductions,
+                        )}
                       />
+                      <StatTile label={t("invoices.statsNetTotal")} value={quickTotals.net} />
+                      {quickTotals.carriedTotal > 0 && (
+                        <StatTile
+                          label={t("invoices.statsCarriedTotal")}
+                          value={quickTotals.carriedTotal}
+                          tone="deduct"
+                        />
+                      )}
                       <StatTile
-                        label={t("invoices.statsNetTotal")}
-                        value={quickTotals.net}
+                        label={t("invoices.statsPaidNet")}
+                        value={quickTotals.paidNet}
                         strong
                       />
                     </StatGroup>

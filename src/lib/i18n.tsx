@@ -134,6 +134,16 @@ const dict = {
   "invoices.statsAdditionsTotal": { ar: "إجمالي الإضافات اليدوية", en: "Manual additions total" },
   "invoices.statsDeductionsTotal": { ar: "إجمالي كل الخصومات", en: "All deductions total" },
   "invoices.statsNetTotal": { ar: "إجمالي الرواتب بعد الخصومات", en: "Net salaries total" },
+  "invoices.statsCollected": { ar: "اتحصّل", en: "Collected" },
+  "invoices.statsCarried": { ar: "اترحّل", en: "Carried over" },
+  "invoices.statsCarriedTotal": {
+    ar: "إجمالي المرحّل (رواتب بالسالب)",
+    en: "Carried over (negative salaries)",
+  },
+  "invoices.statsPaidNet": {
+    ar: "الراتب الفعلي المدفوع",
+    en: "Actual salaries paid",
+  },
   "invoices.invoiceStatsTitle": { ar: "ملخص الفاتورة", en: "Invoice summary" },
   "invoices.statsColumnsGroup": { ar: "إجمالي كل عمود", en: "Each column's total" },
   "invoices.statsInvoiceAdditions": { ar: "إجمالي الإضافات", en: "Additions total" },
