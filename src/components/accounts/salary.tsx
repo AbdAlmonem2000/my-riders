@@ -99,6 +99,17 @@ import {
 } from "@/lib/reports.functions";
 import { usePushDispatch } from "@/lib/push-client";
 import { notifyReportRowsChanged } from "@/lib/use-rider-reports-rows";
+import {
+  appliedListsOf,
+  buildReportRows,
+  buildSalaryRows,
+  isPreviewList,
+  round2,
+  rowsHash,
+  salaryValues,
+  type ComputedColumn,
+  type SalaryRow,
+} from "@/components/accounts/salary-values";
 import { errText } from "@/lib/error-text";
 import type { Lang, TranslationKey } from "@/lib/i18n";
 import { RiderCount } from "@/components/accounts/page-header";
@@ -127,22 +138,12 @@ import {
   GRID_TABLE,
 } from "@/components/accounts/shared";
 
-// A salary row with this month's company deductions merged in.
-type SalaryRow = MonthlySummaryRow & {
-  deductions: Record<string, MonthDeductionCell>;
-  // grandTotal (every invoice + the month's manual columns) minus this
-  // month's company deductions — what the rider actually gets.
-  net: number;
-};
-
 const NEGATIVE_BG = "bg-red-50 dark:bg-red-950/40";
 // The pinned checkbox/name cells of a negative row: the same red, but laid
 // over the page background so it's opaque — a see-through background let
 // the values scrolling sideways show through under the rider's name.
 const NEGATIVE_STICKY_BG =
   "bg-background bg-[linear-gradient(rgb(254_242_242),rgb(254_242_242))] dark:bg-[linear-gradient(rgb(69_10_10/0.4),rgb(69_10_10/0.4))]";
-
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 // A rider whose salary came out negative didn't pay all their deductions:
 // the shortfall is carried to a later month. It's shared across that
@@ -171,20 +172,12 @@ function carriedParts(
   return out;
 }
 
-// A deduction list applied with 0% is "show the totals only": nothing is
-// taken automatically, each rider's cell shows what they owe, and the
-// amounts are typed by hand (or the list is re-applied for real).
-const isPreviewList = (l: { applied: boolean; percent: number | null }) =>
-  l.applied && l.percent === 0;
-
 // Which columns are shown, and the computed columns, are kept per company
 // in this browser. Columns are referred to by NAME (an invoice's name, a
 // manual column's name, a deduction list's id), not by the month's own
 // ids, so the same choice carries over to every month:
 //   inv:<invoice name>   sc:<manual column name>   ded:<deduction list id>
 //   ex:<invoice name>::<column name>   gross   net   cmp:<computed id>
-type ComputedPart = { ref: string; sign: 1 | -1 };
-type ComputedColumn = { id: string; name: string; parts: ComputedPart[] };
 type SalaryViewSettings = { hidden: string[]; computed: ComputedColumn[] };
 
 const viewKey = (companyId: string) => `salaryView:${companyId}`;
@@ -206,12 +199,6 @@ function saveViewSettings(companyId: string, s: SalaryViewSettings) {
     // Not remembered — fine.
   }
 }
-
-const toNumber = (v: unknown): number => {
-  if (v === null || v === undefined || v === "") return 0;
-  const n = Number(String(v).replace(/,/g, ""));
-  return Number.isFinite(n) ? n : 0;
-};
 
 // Builds (or edits) a computed column: a name, and the columns it adds up,
 // each as + or −.
@@ -797,7 +784,8 @@ export function MonthlySummaryView({
     markDeductionPagesStale();
   };
   const appliedLists = useMemo(
-    () => (deductionsQuery.data?.lists ?? []).filter((l) => l.applied),
+    () => appliedListsOf(deductionsQuery.data),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [deductionsQuery.data?.lists],
   );
 
@@ -1160,126 +1148,18 @@ export function MonthlySummaryView({
     }
   };
 
-  const salaryRows = useMemo((): SalaryRow[] => {
-    const cells = deductionsQuery.data?.cells ?? {};
-    return (summaryQuery.data?.rows ?? []).map((r) => {
-      const deductions = cells[r.key] ?? {};
-      let deducted = 0;
-      for (const l of appliedLists) deducted += deductions[l.id]?.amount ?? 0;
-      return { ...r, deductions, net: Math.round((r.grandTotal - deducted) * 100) / 100 };
-    });
-  }, [summaryQuery.data?.rows, deductionsQuery.data?.cells, appliedLists]);
+  const salaryRows = useMemo(
+    () => buildSalaryRows(summaryQuery.data?.rows, deductionsQuery.data?.cells, appliedLists),
+    [summaryQuery.data?.rows, deductionsQuery.data?.cells, appliedLists],
+  );
 
-  // What's left of a deduction list after this month: what the rider owed
-  // on it, minus what was taken and what was removed. "Totals only" with
-  // nothing decided for the rider yet: nothing was taken.
-  const listLeftover = (r: SalaryRow, listId: string): number => {
-    const c = r.deductions[listId];
-    if (!c) return 0;
-    const left = round2(c.remainingBefore - (c.amount ?? 0) - c.waived);
-    return left > 0 ? left : 0;
-  };
-  // Lists whose leftover stays on them ("car:ded:<list id>" each, and
-  // "carried" for all of them) and lists whose leftover moves to the debts.
-  const sameModeLists = appliedLists.filter((l) => l.leftoverTo !== "debt");
-  const debtModeLists = appliedLists.filter((l) => l.leftoverTo === "debt");
-  // What moves to the debts ("مديونيات سابقة") this month — the same amount
-  // the carryover sync records: a negative salary, plus the leftover of every
-  // list set to move it there ("Totals only" with nothing decided: nothing).
-  const rowDebtMoved = (r: SalaryRow) =>
-    round2(
-      (r.net < 0 ? -r.net : 0) +
-        debtModeLists.reduce(
-          (s, l) =>
-            s +
-            (isPreviewList(l) && r.deductions[l.id]?.amount === null ? 0 : listLeftover(r, l.id)),
-          0,
-        ),
-    );
-  const rowCarriedOf = (r: SalaryRow, ref: string): number => {
-    if (ref.startsWith("car:ded:")) return listLeftover(r, ref.slice(8));
-    if (ref === "carried")
-      return round2(sameModeLists.reduce((s, l) => s + listLeftover(r, l.id), 0));
-    // What the rider owed on the lists that move their leftover to the debts.
-    if (ref === "debtTotal")
-      return round2(
-        debtModeLists.reduce((s, l) => s + (r.deductions[l.id]?.remainingBefore ?? 0), 0),
-      );
-    if (ref === "debtMoved") return rowDebtMoved(r);
-    // Everything still owed after this month: what stays on its own list
-    // plus what moved to the debts.
-    // A list that moves its leftover to the debts but is on "Totals only"
-    // with nothing decided for the rider yet moved nothing: what's owed on
-    // it is still on the list itself, so it's counted here too.
-    if (ref === "owedTotal")
-      return round2(
-        rowCarriedOf(r, "carried") +
-          rowDebtMoved(r) +
-          debtModeLists.reduce(
-            (s, l) =>
-              s +
-              (isPreviewList(l) && r.deductions[l.id]?.amount === null ? listLeftover(r, l.id) : 0),
-            0,
-          ),
-      );
-    return 0;
-  };
-  const isCarriedRef = (ref: string) =>
-    ref.startsWith("car:") ||
-    ref === "carried" ||
-    ref === "debtTotal" ||
-    ref === "debtMoved" ||
-    ref === "owedTotal";
+  // Every column's value (shared with the linked-report sync).
+  const { sameModeLists, debtModeLists, rowCarriedOf, computedValue, columnValue } = salaryValues(
+    summaryQuery.data,
+    appliedLists,
+  );
 
-  // One part of a computed column, by name (see SalaryViewSettings).
-  const partValue = (r: SalaryRow, ref: string): number => {
-    const data = summaryQuery.data;
-    if (!data) return 0;
-    if (ref === "gross") return r.grandTotal;
-    if (ref === "net") return r.net;
-    if (isCarriedRef(ref)) return rowCarriedOf(r, ref);
-    if (ref.startsWith("inv:")) {
-      const name = ref.slice(4);
-      return data.invoices
-        .filter((i) => i.name === name)
-        .reduce((sum, i) => sum + (r.totalsByInvoice[i.id] ?? 0), 0);
-    }
-    if (ref.startsWith("sc:")) {
-      const name = ref.slice(3);
-      return data.summaryColumns
-        .filter((c) => c.columnName === name)
-        .reduce((sum, c) => sum + (r.summaryValues[c.id] ?? 0), 0);
-    }
-    if (ref.startsWith("ded:")) return r.deductions[ref.slice(4)]?.amount ?? 0;
-    if (ref.startsWith("ex:")) {
-      const [invoiceName, columnName] = ref.slice(3).split("::");
-      return data.invoices
-        .filter((i) => i.name === invoiceName)
-        .reduce((sum, i) => sum + toNumber(r.dataByInvoice[i.id]?.[columnName]), 0);
-    }
-    return 0;
-  };
-  const computedValue = (r: SalaryRow, col: ComputedColumn) =>
-    round2(col.parts.reduce((sum, p) => sum + p.sign * partValue(r, p.ref), 0));
-
-  const sortValue = (r: SalaryRow, key: string): unknown => {
-    if (key === "name") return r.riderName ?? r.matchedKey;
-    if (key === "net") return r.net;
-    if (isCarriedRef(key)) return rowCarriedOf(r, key);
-    if (key.startsWith("inv:")) return r.totalsByInvoice[key.slice(4)];
-    if (key.startsWith("sc:")) return r.summaryValues[key.slice(3)];
-    if (key.startsWith("ded:")) return r.deductions[key.slice(4)]?.amount;
-    if (key === "gross") return r.grandTotal;
-    if (key.startsWith("cmp:")) {
-      const col = view.computed.find((c) => c.id === key.slice(4));
-      return col ? computedValue(r, col) : null;
-    }
-    if (key.startsWith("ex:")) {
-      const [invoiceId, columnName] = key.slice(3).split("::");
-      return r.dataByInvoice[invoiceId]?.[columnName];
-    }
-    return null;
-  };
+  const sortValue = (r: SalaryRow, key: string): unknown => columnValue(r, key, view.computed);
 
   // The sort order is frozen when the user picks a sort: editing a row (an
   // advance, a deduction…) changes its values but must not make it jump to a
@@ -2026,43 +1906,15 @@ export function MonthlySummaryView({
   const canSyncLink = canEdit && showUserFilter;
 
   // A rider's row for the report, from column keys — whether or not the
-  // column is shown in the table right now.
-  const linkCellValue = (r: SalaryRow, key: string, computed: ComputedColumn[]): unknown => {
-    if (key.startsWith("cmp:")) {
-      const c =
-        computed.find((x) => x.id === key.slice(4)) ??
-        view.computed.find((x) => x.id === key.slice(4));
-      return c ? computedValue(r, c) : "";
-    }
-    const v = sortValue(r, key);
-    return v === undefined || v === null ? "" : v;
-  };
-  const buildReportRows = (
+  // column is shown in the table right now. A computed column comes from
+  // the link (it may not be in this browser's own settings).
+  const linkCellValue = (r: SalaryRow, key: string, computed: ComputedColumn[]) =>
+    columnValue(r, key, key.startsWith("cmp:") ? [...computed, ...view.computed] : computed);
+  const reportRowsOf = (
     rows: SalaryRow[],
     columns: { key: string; label: string }[],
     computed: ComputedColumn[],
-  ) =>
-    rows.map((r) => {
-      const middle: Record<string, unknown> = {};
-      for (const c of columns) middle[c.label] = linkCellValue(r, c.key, computed);
-      return buildExportRow(
-        {
-          riderName: r.riderName,
-          iqamaNumber: r.iqamaNumber,
-          idNumber: r.idNumber,
-          area: r.area,
-          matchedKey: r.matchedKey ?? "",
-        },
-        middle,
-        t,
-      );
-    });
-  const rowsHash = (rows: Record<string, unknown>[]) => {
-    const text = JSON.stringify(rows);
-    let h = 5381;
-    for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
-    return `${text.length}:${h >>> 0}`;
-  };
+  ) => buildReportRows(rows, columns, (r, key) => linkCellValue(r, key, computed), t);
 
   const handlePublish = async (input: {
     keys: string[];
@@ -2075,7 +1927,7 @@ export function MonthlySummaryView({
       .filter((c): c is (typeof tableColumns)[number] => !!c)
       .map((c) => ({ key: c.key, label: c.label }));
     const computed = view.computed.filter((c) => input.keys.includes(`cmp:${c.id}`));
-    const rows = buildReportRows(input.link ? salaryRows : visibleRows, columns, computed);
+    const rows = reportRowsOf(input.link ? salaryRows : visibleRows, columns, computed);
     const headers = rows.length > 0 ? Object.keys(rows[0]) : [];
     try {
       const res = await uploadReportFn({
@@ -2128,7 +1980,7 @@ export function MonthlySummaryView({
   const linkRows = useMemo(() => {
     if (!linkedSheet || !summaryQuery.data || !deductionsQuery.data) return null;
     const { columns, computed } = linkedSheet.link;
-    return buildReportRows(salaryRows, columns, computed as ComputedColumn[]);
+    return reportRowsOf(salaryRows, columns, computed as ComputedColumn[]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkedSheet, salaryRows, summaryQuery.data, deductionsQuery.data, view.computed, t]);
   const linkHash = useMemo(() => (linkRows ? rowsHash(linkRows) : null), [linkRows]);

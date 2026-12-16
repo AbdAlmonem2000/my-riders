@@ -112,6 +112,7 @@ import {
   GRID_TABLE,
 } from "@/components/accounts/shared";
 import { RiderCount } from "@/components/accounts/page-header";
+import { notifyPayrollChanged } from "@/components/accounts/linked-report-sync";
 
 // Memoized: saving one cell patches only that row in the query cache, so
 // every other row (hundreds of them, each full of inputs) is skipped instead
@@ -335,7 +336,11 @@ export function InvoiceDetail({
 
   const detailQueryKey = ["payroll-invoice-detail", invoiceId];
   const summaryQueryKey = ["payroll-invoices-summary", companyId, month, year];
-  const invalidateSummary = () => queryClient.invalidateQueries({ queryKey: summaryQueryKey });
+  // The month's salaries changed: a monthly report linked to them follows.
+  const invalidateSummary = () => {
+    notifyPayrollChanged();
+    return queryClient.invalidateQueries({ queryKey: summaryQueryKey });
+  };
 
   const detailQuery = useQuery({
     queryKey: detailQueryKey,

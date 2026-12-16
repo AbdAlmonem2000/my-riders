@@ -4,6 +4,7 @@ import { useLanguage } from "@/lib/i18n";
 import { DeductionsTab } from "@/components/accounts/deductions";
 import { AccountsPageHeader } from "@/components/accounts/page-header";
 import { useAccountsAccess } from "@/components/accounts/use-accounts";
+import { useLinkedReportAutoSync } from "@/components/accounts/linked-report-sync";
 
 export const Route = createFileRoute("/_authenticated/admin/deductions")({
   component: AdminDeductions,
@@ -13,7 +14,9 @@ export const Route = createFileRoute("/_authenticated/admin/deductions")({
 // ones (سلف، مديونيات سابقة) plus any custom ones. Not tied to a month.
 function AdminDeductions() {
   const { t, lang } = useLanguage();
-  const { canEdit, companyId, viewOnly } = useAccountsAccess("deductions");
+  const { canEdit, companyId, viewOnly, isStaff } = useAccountsAccess("deductions");
+  // A change here carries over to a monthly report linked to the salaries.
+  useLinkedReportAutoSync(companyId, canEdit && !isStaff, t, lang);
   return (
     <div className="space-y-4">
       <AccountsPageHeader

@@ -47,6 +47,10 @@ import { GRID_TABLE, MonthYearPicker } from "@/components/accounts/shared";
 import { InvoiceDetail } from "@/components/accounts/invoice-detail";
 import { AccountsPageHeader } from "@/components/accounts/page-header";
 import { useAccountsAccess, useAccountsPeriod } from "@/components/accounts/use-accounts";
+import {
+  notifyPayrollChanged,
+  useLinkedReportAutoSync,
+} from "@/components/accounts/linked-report-sync";
 
 export const Route = createFileRoute("/_authenticated/admin/invoices")({
   component: AdminInvoices,
@@ -60,7 +64,9 @@ function AdminInvoices() {
   const createInvoiceFn = useServerFn(createInvoice);
   const deleteInvoiceFn = useServerFn(deleteInvoice);
 
-  const { canEdit, companyId, viewOnly } = useAccountsAccess("invoices");
+  const { canEdit, companyId, viewOnly, isStaff } = useAccountsAccess("invoices");
+  // A change here carries over to a monthly report linked to the salaries.
+  useLinkedReportAutoSync(companyId, canEdit && !isStaff, t, lang);
   const { month, year, setMonth, setYear, ready: periodReady } = useAccountsPeriod();
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
 
@@ -107,6 +113,7 @@ function AdminInvoices() {
       queryClient.invalidateQueries({
         queryKey: ["payroll-invoices-summary", companyId, month, year],
       });
+      notifyPayrollChanged();
       if (selectedInvoiceId === id) setSelectedInvoiceId(null);
     } catch (err) {
       toast.error(errText(err, t("invoices.toastDeleteFailed")));

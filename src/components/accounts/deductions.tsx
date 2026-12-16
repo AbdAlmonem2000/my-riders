@@ -76,6 +76,7 @@ import { errText } from "@/lib/error-text";
 import { cellText } from "@/lib/rider-identity";
 import type { ParsedExcel } from "@/lib/excel";
 import type { Lang, TranslationKey } from "@/lib/i18n";
+import { notifyPayrollChanged } from "@/components/accounts/linked-report-sync";
 import {
   triggerExcelDownload,
   buildExportRow,
@@ -369,6 +370,7 @@ function DeductionListView({
     queryClient.invalidateQueries({ queryKey: ["payroll-deduction-lists"] });
     queryClient.invalidateQueries({ queryKey: ["payroll-month-deductions"] });
     queryClient.invalidateQueries({ queryKey: ["payroll-deductions-report"] });
+    notifyPayrollChanged();
   };
 
   const [name, setName] = useState<string | null>(null);
@@ -1075,6 +1077,7 @@ export function DeductionsTab({
       toast.success(t("invoices.toastDeleted"));
       queryClient.invalidateQueries({ queryKey: ["payroll-deduction-lists"] });
       queryClient.invalidateQueries({ queryKey: ["payroll-month-deductions"] });
+      notifyPayrollChanged();
     } catch (err) {
       toast.error(errText(err, t("invoices.toastDeleteFailed")));
     } finally {
