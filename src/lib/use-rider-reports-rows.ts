@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import { useQueries } from "@tanstack/react-query";
+import { useEffect, useMemo } from "react";
+import { useQueries, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchAllRows } from "@/lib/supabase-paginate";
 
@@ -29,6 +29,22 @@ export type RiderReportRow = {
 // instead of caching forever, without undoing the point of caching per
 // report_id at all.
 const ROWS_STALE_MS = 5 * 60 * 1000;
+
+// A report whose rows changed in place (a sheet linked to the Salaries page
+// re-synced): its cached rows are dropped here and in every other open tab,
+// so the dashboards show the new values at once instead of up to 5 minutes
+// later.
+const ROWS_CHANNEL = "rider-reports-rows-changed";
+export function notifyReportRowsChanged(queryClient: QueryClient, reportId: string) {
+  void queryClient.invalidateQueries({ queryKey: ["rider-reports-rows", reportId] });
+  try {
+    const ch = new BroadcastChannel(ROWS_CHANNEL);
+    ch.postMessage(reportId);
+    ch.close();
+  } catch {
+    // No BroadcastChannel — other tabs catch up when their cache goes stale.
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Batched loading.
@@ -146,6 +162,20 @@ async function fetchReportsRows(reportIds: string[]): Promise<Map<string, RiderR
 }
 
 export function useRiderReportsRows(currentReportIds: string[], previousReportIds: string[]) {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    let ch: BroadcastChannel | null = null;
+    try {
+      ch = new BroadcastChannel(ROWS_CHANNEL);
+      ch.onmessage = (e) => {
+        if (typeof e.data === "string")
+          void queryClient.invalidateQueries({ queryKey: ["rider-reports-rows", e.data] });
+      };
+    } catch {
+      // No BroadcastChannel.
+    }
+    return () => ch?.close();
+  }, [queryClient]);
   const uniqueCurrentIds = useMemo(() => [...new Set(currentReportIds)], [currentReportIds]);
   // The comparison period is only needed for the "vs previous" deltas, which
   // already show "…" while it loads — so it waits until the current period

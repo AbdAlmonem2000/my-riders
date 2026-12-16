@@ -185,14 +185,16 @@ const dict = {
   },
   "invoices.linkSyncing": { ar: "بيتحدّث التقرير الشهري…", en: "Updating the monthly report…" },
   "invoices.linkSyncError": {
-    ar: "فشل تحديث التقرير الشهري — افتح الصفحة تاني",
-    en: "Couldn't update the monthly report — reload the page",
+    ar: "فشل تحديث التقرير الشهري — دوس «حدّث دلوقتي»",
+    en: "Couldn't update the monthly report — press “Update now”",
   },
   "invoices.linkSyncFailed": {
     ar: "فشل تحديث التقرير الشهري المربوط",
     en: "Couldn't update the linked monthly report",
   },
   "invoices.linkRemove": { ar: "فك الربط", en: "Unlink" },
+  "invoices.linkSyncNow": { ar: "حدّث دلوقتي", en: "Update now" },
+  "invoices.linkSyncedNow": { ar: "اتحدّث التقرير الشهري", en: "Monthly report updated" },
   "invoices.linkRemoved": {
     ar: "اتفك الربط — التقرير الشهري فضل زي ما هو",
     en: "Unlinked — the monthly report stays as it is",

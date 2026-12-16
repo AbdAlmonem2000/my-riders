@@ -1333,9 +1333,9 @@ export const syncSalarySheet = createServerFn({ method: "POST" })
       .eq("company_id", companyId)
       .maybeSingle();
     if (sheetErr) throw new Error(sheetErr.message);
-    if (!sheet || !sheet.salary_link) return { synced: false, count: 0 };
+    if (!sheet || !sheet.salary_link) return { synced: false, reportId: null, count: 0 };
     const link = SalaryLinkSchema.safeParse(sheet.salary_link);
-    if (!link.success) return { synced: false, count: 0 };
+    if (!link.success) return { synced: false, reportId: null, count: 0 };
 
     // Each row → its rider, by Iqama or ID. Riders were created when the
     // sheet was first published; a row matching no one is left out.
@@ -1492,6 +1492,7 @@ export const syncSalarySheet = createServerFn({ method: "POST" })
 
     return {
       synced: true,
+      reportId: sheet.report_id as string,
       count: count ?? 0,
       changed: updates.length + inserts.length + removeIds.length,
     };

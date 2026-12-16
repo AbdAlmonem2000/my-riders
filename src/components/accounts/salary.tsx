@@ -98,6 +98,7 @@ import {
   type SalaryLink,
 } from "@/lib/reports.functions";
 import { usePushDispatch } from "@/lib/push-client";
+import { notifyReportRowsChanged } from "@/lib/use-rider-reports-rows";
 import { errText } from "@/lib/error-text";
 import type { Lang, TranslationKey } from "@/lib/i18n";
 import { RiderCount } from "@/components/accounts/page-header";
@@ -2094,6 +2095,7 @@ export function MonthlySummaryView({
         },
       });
       dispatchPush({ source: "report", id: res.reportId, updated: res.merged });
+      notifyReportRowsChanged(queryClient, res.reportId);
       if (input.link) {
         try {
           // A linked sheet replaces any earlier link this month.
@@ -2130,43 +2132,55 @@ export function MonthlySummaryView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkedSheet, salaryRows, summaryQuery.data, deductionsQuery.data, view.computed, t]);
   const linkHash = useMemo(() => (linkRows ? rowsHash(linkRows) : null), [linkRows]);
+  // Sends the rows to the linked sheet now. `manual`: from the "update now"
+  // button — sent even if nothing seems to have changed, and says so.
+  const runLinkSync = (manual: boolean) => {
+    if (!linkedSheet || !linkRows || !linkHash || linkSyncingRef.current) return;
+    linkSyncingRef.current = true;
+    setLinkSyncState("syncing");
+    const hash = linkHash;
+    syncSheetFn({
+      data: {
+        sheetId: linkedSheet.id,
+        headers: linkRows.length > 0 ? Object.keys(linkRows[0]) : [],
+        iqamaColumn: t("invoices.iqamaLabel"),
+        idColumn: t("invoices.idNumberLabel"),
+        rows: linkRows,
+        hash,
+      },
+    })
+      .then((res) => {
+        setLinkSyncState("idle");
+        if (!res.synced || !res.reportId) {
+          if (manual) toast.error(t("invoices.linkSyncFailed"));
+          return void queryClient.invalidateQueries({ queryKey: linkKey });
+        }
+        queryClient.setQueryData(linkKey, {
+          supported: true,
+          sheet: { id: linkedSheet.id, link: { ...linkedSheet.link, hash } },
+        });
+        setLinkSyncedAt(new Date());
+        notifyReportRowsChanged(queryClient, res.reportId);
+        queryClient.invalidateQueries({ queryKey: ["admin-reports-monthly"] });
+        queryClient.invalidateQueries({ queryKey: ["report-sheets"] });
+        if (manual) toast.success(t("invoices.linkSyncedNow"));
+      })
+      .catch((err) => {
+        setLinkSyncState("error");
+        toast.error(errText(err, t("invoices.linkSyncFailed")));
+      })
+      .finally(() => {
+        linkSyncingRef.current = false;
+      });
+  };
+  const [linkSyncedAt, setLinkSyncedAt] = useState<Date | null>(null);
   useEffect(() => {
     if (!canSyncLink || !linkedSheet || !linkRows || !linkHash) return;
     if (linkedSheet.link.lang && linkedSheet.link.lang !== lang) return;
     if (summaryQuery.isFetching || deductionsQuery.isFetching) return;
-    if (linkHash === linkedSheet.link.hash || linkSyncState === "error") return;
-    const timer = setTimeout(() => {
-      if (linkSyncingRef.current) return;
-      linkSyncingRef.current = true;
-      setLinkSyncState("syncing");
-      syncSheetFn({
-        data: {
-          sheetId: linkedSheet.id,
-          headers: linkRows.length > 0 ? Object.keys(linkRows[0]) : [],
-          iqamaColumn: t("invoices.iqamaLabel"),
-          idColumn: t("invoices.idNumberLabel"),
-          rows: linkRows,
-          hash: linkHash,
-        },
-      })
-        .then((res) => {
-          setLinkSyncState("idle");
-          if (!res.synced) return void queryClient.invalidateQueries({ queryKey: linkKey });
-          queryClient.setQueryData(linkKey, {
-            supported: true,
-            sheet: { id: linkedSheet.id, link: { ...linkedSheet.link, hash: linkHash } },
-          });
-          queryClient.invalidateQueries({ queryKey: ["admin-reports-monthly"] });
-          queryClient.invalidateQueries({ queryKey: ["report-sheets"] });
-        })
-        .catch((err) => {
-          setLinkSyncState("error");
-          toast.error(errText(err, t("invoices.linkSyncFailed")));
-        })
-        .finally(() => {
-          linkSyncingRef.current = false;
-        });
-    }, 1500);
+    if (linkHash === linkedSheet.link.hash || linkSyncState !== "idle") return;
+    // A short pause, so a run of quick edits (typing a number) syncs once.
+    const timer = setTimeout(() => runLinkSync(false), 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -2650,14 +2664,29 @@ export function MonthlySummaryView({
                           : linkSyncState === "syncing"
                             ? t("invoices.linkSyncing")
                             : t("invoices.linkActive")}
+                        {linkSyncedAt && linkSyncState === "idle" && (
+                          <span dir="ltr" className="opacity-75">
+                            {linkSyncedAt.toLocaleTimeString()}
+                          </span>
+                        )}
                         {canSyncLink && (
-                          <button
-                            type="button"
-                            className="ms-1 underline underline-offset-2"
-                            onClick={handleUnlink}
-                          >
-                            {t("invoices.linkRemove")}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="ms-1 underline underline-offset-2 disabled:opacity-50"
+                              disabled={linkSyncState === "syncing"}
+                              onClick={() => runLinkSync(true)}
+                            >
+                              {t("invoices.linkSyncNow")}
+                            </button>
+                            <button
+                              type="button"
+                              className="underline underline-offset-2"
+                              onClick={handleUnlink}
+                            >
+                              {t("invoices.linkRemove")}
+                            </button>
+                          </>
                         )}
                       </span>
                     )}
