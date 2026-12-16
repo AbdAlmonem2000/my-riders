@@ -91,7 +91,12 @@ import {
   type MonthDeductions,
 } from "@/lib/payroll-deductions.functions";
 import { monthLabel } from "@/lib/month-label";
-import { uploadReport } from "@/lib/reports.functions";
+import {
+  setSheetSalaryLink,
+  syncSalarySheet,
+  uploadReport,
+  type SalaryLink,
+} from "@/lib/reports.functions";
 import { usePushDispatch } from "@/lib/push-client";
 import { errText } from "@/lib/error-text";
 import type { Lang, TranslationKey } from "@/lib/i18n";
@@ -520,6 +525,8 @@ function PublishReportDialog({
   onOpenChange,
   columns,
   riderCount,
+  allRiderCount,
+  canLink,
   periodLabel,
   t,
   onPublish,
@@ -527,24 +534,33 @@ function PublishReportDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   columns: PublishColumn[];
+  // Riders shown now (search and filters), and all of the month's riders —
+  // a linked report always carries all of them.
   riderCount: number;
+  allRiderCount: number;
+  canLink: boolean;
   periodLabel: string;
   t: (key: TranslationKey) => string;
   onPublish: (input: {
     keys: string[];
     mode: "new" | "replace" | "merge";
     note: string;
+    link: boolean;
   }) => Promise<void>;
 }) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<"new" | "replace" | "merge">("new");
   const [note, setNote] = useState("");
+  const [link, setLink] = useState(true);
   const [busy, setBusy] = useState(false);
+  const linked = canLink && link;
+  const count = linked ? allRiderCount : riderCount;
   useEffect(() => {
     if (!open) return;
     setPicked(new Set(columns.map((c) => c.key)));
     setMode("new");
     setNote("");
+    setLink(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   const modes: {
@@ -563,6 +579,7 @@ function PublishReportDialog({
         keys: columns.filter((c) => picked.has(c.key)).map((c) => c.key),
         mode,
         note,
+        link: linked,
       });
       onOpenChange(false);
     } catch {
@@ -649,15 +666,27 @@ function PublishReportDialog({
             <Label className="text-xs">{t("admin.monthlyNoteLabel")}</Label>
             <Input value={note} onChange={(e) => setNote(e.target.value)} />
           </div>
+          {canLink && (
+            <label className="flex cursor-pointer items-start gap-2 rounded-md border p-2 text-sm">
+              <Checkbox className="mt-0.5" checked={link} onCheckedChange={(v) => setLink(!!v)} />
+              <span>
+                <span className="font-medium">{t("invoices.publishLinkLabel")}</span>
+                <span className="block text-[11px] text-muted-foreground">
+                  {t("invoices.publishLinkHint")}
+                </span>
+              </span>
+            </label>
+          )}
           <p className="text-xs text-muted-foreground">
-            {t("invoices.publishReportRiders")} <RiderCount shown={riderCount} t={t} />
+            {t(linked ? "invoices.publishReportRidersAll" : "invoices.publishReportRiders")}{" "}
+            <RiderCount shown={count} t={t} />
           </p>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             {t("admin.cancel")}
           </Button>
-          <Button onClick={submit} disabled={busy || picked.size === 0 || riderCount === 0}>
+          <Button onClick={submit} disabled={busy || picked.size === 0 || count === 0}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
             {t("invoices.publishReportButton")}
           </Button>
@@ -1947,18 +1976,74 @@ export function MonthlySummaryView({
   // Publishing the table as the month's report (see PublishReportDialog).
   const [publishOpen, setPublishOpen] = useState(false);
   const uploadReportFn = useServerFn(uploadReport);
+  const setSheetLinkFn = useServerFn(setSheetSalaryLink);
+  const syncSheetFn = useServerFn(syncSalarySheet);
   const dispatchPush = usePushDispatch();
-  const handlePublish = async (input: {
-    keys: string[];
-    mode: "new" | "replace" | "merge";
-    note: string;
-  }) => {
-    const cols = input.keys
-      .map((k) => tableColumns.find((c) => c.key === k))
-      .filter((c): c is (typeof tableColumns)[number] => !!c);
-    const rows = visibleRows.map((r) => {
+
+  // The month's report sheet linked to this page, if any — kept in step
+  // with the table below. `supported` is false until the database has the
+  // salary_link column.
+  const linkKey = ["salary-report-link", companyId, month, year];
+  const linkQuery = useQuery({
+    queryKey: linkKey,
+    queryFn: async (): Promise<{
+      supported: boolean;
+      sheet: { id: string; link: SalaryLink } | null;
+    }> => {
+      const { data: rep, error: repErr } = await supabase
+        .from("reports")
+        .select("id")
+        .eq("company_id", companyId)
+        .eq("month", Number(month))
+        .eq("year", Number(year))
+        .is("day", null)
+        .maybeSingle();
+      if (repErr) throw repErr;
+      if (!rep) {
+        // Still checks the column exists, so the dialog can offer linking.
+        const { error } = await supabase.from("report_sheets").select("salary_link").limit(1);
+        return { supported: !error, sheet: null };
+      }
+      const { data, error } = await supabase
+        .from("report_sheets")
+        .select("id, salary_link")
+        .eq("report_id", rep.id)
+        .not("salary_link", "is", null)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      if (error) return { supported: false, sheet: null };
+      const row = data?.[0];
+      return {
+        supported: true,
+        sheet: row ? { id: row.id, link: row.salary_link as unknown as SalaryLink } : null,
+      };
+    },
+  });
+  const linkedSheet = linkQuery.data?.sheet ?? null;
+  // Only an editor who sees every rider keeps the link in step (a staff
+  // account limited to some riders would drop the rest from the report).
+  const canSyncLink = canEdit && showUserFilter;
+
+  // A rider's row for the report, from column keys — whether or not the
+  // column is shown in the table right now.
+  const linkCellValue = (r: SalaryRow, key: string, computed: ComputedColumn[]): unknown => {
+    if (key.startsWith("cmp:")) {
+      const c =
+        computed.find((x) => x.id === key.slice(4)) ??
+        view.computed.find((x) => x.id === key.slice(4));
+      return c ? computedValue(r, c) : "";
+    }
+    const v = sortValue(r, key);
+    return v === undefined || v === null ? "" : v;
+  };
+  const buildReportRows = (
+    rows: SalaryRow[],
+    columns: { key: string; label: string }[],
+    computed: ComputedColumn[],
+  ) =>
+    rows.map((r) => {
       const middle: Record<string, unknown> = {};
-      for (const c of cols) middle[c.label] = c.value(r);
+      for (const c of columns) middle[c.label] = linkCellValue(r, c.key, computed);
       return buildExportRow(
         {
           riderName: r.riderName,
@@ -1971,6 +2056,25 @@ export function MonthlySummaryView({
         t,
       );
     });
+  const rowsHash = (rows: Record<string, unknown>[]) => {
+    const text = JSON.stringify(rows);
+    let h = 5381;
+    for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+    return `${text.length}:${h >>> 0}`;
+  };
+
+  const handlePublish = async (input: {
+    keys: string[];
+    mode: "new" | "replace" | "merge";
+    note: string;
+    link: boolean;
+  }) => {
+    const columns = input.keys
+      .map((k) => tableColumns.find((c) => c.key === k))
+      .filter((c): c is (typeof tableColumns)[number] => !!c)
+      .map((c) => ({ key: c.key, label: c.label }));
+    const computed = view.computed.filter((c) => input.keys.includes(`cmp:${c.id}`));
+    const rows = buildReportRows(input.link ? salaryRows : visibleRows, columns, computed);
     const headers = rows.length > 0 ? Object.keys(rows[0]) : [];
     try {
       const res = await uploadReportFn({
@@ -1990,12 +2094,97 @@ export function MonthlySummaryView({
         },
       });
       dispatchPush({ source: "report", id: res.reportId, updated: res.merged });
+      if (input.link) {
+        try {
+          // A linked sheet replaces any earlier link this month.
+          if (linkedSheet && linkedSheet.id !== res.sheetId)
+            await setSheetLinkFn({ data: { sheetId: linkedSheet.id, link: null } }).catch(
+              () => undefined,
+            );
+          await setSheetLinkFn({
+            data: { sheetId: res.sheetId, link: { columns, computed, hash: rowsHash(rows), lang } },
+          });
+        } catch (err) {
+          toast.error(errText(err, t("invoices.publishLinkFailed")));
+        }
+      }
       queryClient.invalidateQueries({ queryKey: ["admin-reports-monthly"] });
       queryClient.invalidateQueries({ queryKey: ["report-sheets"] });
+      await queryClient.invalidateQueries({ queryKey: linkKey });
       toast.success(`${t("invoices.publishReportDone")} (${res.count})`);
     } catch (err) {
       toast.error(errText(err, t("invoices.publishReportFailed")));
       throw err;
+    }
+  };
+
+  // Keeps the linked sheet in step: whenever the rows it would carry now
+  // differ from what was last written, they're re-sent after a short pause
+  // (so a run of quick edits syncs once).
+  const linkSyncingRef = useRef(false);
+  const [linkSyncState, setLinkSyncState] = useState<"idle" | "syncing" | "error">("idle");
+  const linkRows = useMemo(() => {
+    if (!linkedSheet || !summaryQuery.data || !deductionsQuery.data) return null;
+    const { columns, computed } = linkedSheet.link;
+    return buildReportRows(salaryRows, columns, computed as ComputedColumn[]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedSheet, salaryRows, summaryQuery.data, deductionsQuery.data, view.computed, t]);
+  const linkHash = useMemo(() => (linkRows ? rowsHash(linkRows) : null), [linkRows]);
+  useEffect(() => {
+    if (!canSyncLink || !linkedSheet || !linkRows || !linkHash) return;
+    if (linkedSheet.link.lang && linkedSheet.link.lang !== lang) return;
+    if (summaryQuery.isFetching || deductionsQuery.isFetching) return;
+    if (linkHash === linkedSheet.link.hash || linkSyncState === "error") return;
+    const timer = setTimeout(() => {
+      if (linkSyncingRef.current) return;
+      linkSyncingRef.current = true;
+      setLinkSyncState("syncing");
+      syncSheetFn({
+        data: {
+          sheetId: linkedSheet.id,
+          headers: linkRows.length > 0 ? Object.keys(linkRows[0]) : [],
+          iqamaColumn: t("invoices.iqamaLabel"),
+          idColumn: t("invoices.idNumberLabel"),
+          rows: linkRows,
+          hash: linkHash,
+        },
+      })
+        .then((res) => {
+          setLinkSyncState("idle");
+          if (!res.synced) return void queryClient.invalidateQueries({ queryKey: linkKey });
+          queryClient.setQueryData(linkKey, {
+            supported: true,
+            sheet: { id: linkedSheet.id, link: { ...linkedSheet.link, hash: linkHash } },
+          });
+          queryClient.invalidateQueries({ queryKey: ["admin-reports-monthly"] });
+          queryClient.invalidateQueries({ queryKey: ["report-sheets"] });
+        })
+        .catch((err) => {
+          setLinkSyncState("error");
+          toast.error(errText(err, t("invoices.linkSyncFailed")));
+        })
+        .finally(() => {
+          linkSyncingRef.current = false;
+        });
+    }, 1500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    canSyncLink,
+    linkedSheet,
+    linkHash,
+    summaryQuery.isFetching,
+    deductionsQuery.isFetching,
+    linkSyncState,
+  ]);
+  const handleUnlink = async () => {
+    if (!linkedSheet) return;
+    try {
+      await setSheetLinkFn({ data: { sheetId: linkedSheet.id, link: null } });
+      await queryClient.invalidateQueries({ queryKey: linkKey });
+      toast.success(t("invoices.linkRemoved"));
+    } catch (err) {
+      toast.error(errText(err, t("invoices.linkRemoveFailed")));
     }
   };
 
@@ -2449,6 +2638,29 @@ export function MonthlySummaryView({
                         {t("invoices.publishReportButton")}
                       </Button>
                     )}
+                    {linkedSheet && (
+                      <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                        {linkSyncState === "syncing" ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Upload className="h-3 w-3" />
+                        )}
+                        {linkSyncState === "error"
+                          ? t("invoices.linkSyncError")
+                          : linkSyncState === "syncing"
+                            ? t("invoices.linkSyncing")
+                            : t("invoices.linkActive")}
+                        {canSyncLink && (
+                          <button
+                            type="button"
+                            className="ms-1 underline underline-offset-2"
+                            onClick={handleUnlink}
+                          >
+                            {t("invoices.linkRemove")}
+                          </button>
+                        )}
+                      </span>
+                    )}
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-2">
@@ -2590,6 +2802,8 @@ export function MonthlySummaryView({
         onOpenChange={setPublishOpen}
         columns={tableColumns.map((c) => ({ key: c.key, label: c.label }))}
         riderCount={visibleRows.length}
+        allRiderCount={salaryRows.length}
+        canLink={canSyncLink && !!linkQuery.data?.supported}
         periodLabel={monthLabel(Number(month), Number(year), lang)}
         t={t}
         onPublish={handlePublish}

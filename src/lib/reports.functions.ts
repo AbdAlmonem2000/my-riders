@@ -1267,3 +1267,232 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
       userId,
     };
   });
+
+// ── Monthly report sheets linked to the Salaries page ─────────────────────
+// A sheet published from the Salaries page can stay linked to it: its
+// `salary_link` keeps the columns picked there, and a fingerprint of the
+// rows last written. The Salaries page re-sends the rows whenever they
+// differ, and syncSalarySheet rewrites exactly that sheet's cells in place —
+// the report, its other sheets, its note and its hidden flag are kept, and
+// no new notification goes out.
+const SalaryLinkSchema = z.object({
+  columns: z.array(z.object({ key: z.string(), label: z.string() })),
+  // The computed columns among them, as defined when linked (they're kept
+  // per browser on the Salaries page, so another editor may not have them).
+  computed: z.array(z.unknown()),
+  hash: z.string(),
+  // The page's language when linked: the rider name/Iqama/ID headings are
+  // in it, so only an editor using the same language re-syncs.
+  lang: z.string().optional(),
+});
+export type SalaryLink = z.infer<typeof SalaryLinkSchema>;
+
+const MISSING_LINK_COLUMN =
+  "ربط التقرير بالرواتب محتاج تحديث قاعدة البيانات الأول (عمود salary_link).";
+
+export const setSheetSalaryLink = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(
+    zodInput(z.object({ sheetId: z.string().uuid(), link: SalaryLinkSchema.nullable() })),
+  )
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const companyId = await resolveReportsCompany(supabase, userId);
+    const { data: rows, error } = await supabase
+      .from("report_sheets")
+      .update({ salary_link: data.link as Json })
+      .eq("id", data.sheetId)
+      .eq("company_id", companyId)
+      .select("id");
+    if (error) throw new Error(error.code === "42703" ? MISSING_LINK_COLUMN : error.message);
+    if (!rows || rows.length === 0) throw new Error("الشيت غير موجود أو لا يتبع شركتك");
+    return { ok: true };
+  });
+
+const SyncSalarySheetInput = z.object({
+  sheetId: z.string().uuid(),
+  headers: z.array(z.string()),
+  iqamaColumn: z.string(),
+  idColumn: z.string(),
+  rows: z.array(RowSchema),
+  hash: z.string(),
+});
+
+export const syncSalarySheet = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(zodInput(SyncSalarySheetInput))
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const companyId = await resolveReportsCompany(supabase, userId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const { data: sheet, error: sheetErr } = await supabase
+      .from("report_sheets")
+      .select("id, report_id, headers, salary_link")
+      .eq("id", data.sheetId)
+      .eq("company_id", companyId)
+      .maybeSingle();
+    if (sheetErr) throw new Error(sheetErr.message);
+    if (!sheet || !sheet.salary_link) return { synced: false, count: 0 };
+    const link = SalaryLinkSchema.safeParse(sheet.salary_link);
+    if (!link.success) return { synced: false, count: 0 };
+
+    // Each row → its rider, by Iqama or ID. Riders were created when the
+    // sheet was first published; a row matching no one is left out.
+    const existingRiders = await fetchAllRows<RiderIdentity>(({ from, to }) =>
+      supabaseAdmin
+        .from("riders")
+        .select("id, iqama_number, id_number, rider_name")
+        .eq("company_id", companyId)
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+        .range(from, to),
+    );
+    const riderIndex = indexRiders(existingRiders);
+    const byRider = new Map<string, Record<string, unknown>>();
+    for (const row of data.rows) {
+      const iq = cellText(row, data.iqamaColumn);
+      const id = cellText(row, data.idColumn);
+      const m = matchRider(
+        riderIndex,
+        iq && looksLikeIdentifier(iq) ? iq : null,
+        id && looksLikeIdentifier(id) ? id : null,
+      );
+      if (m && !byRider.has(m.id)) byRider.set(m.id, row);
+    }
+    const matchedCount = byRider.size;
+
+    const rrRows = await fetchAllRows<{
+      id: string;
+      rider_id: string;
+      data: Json;
+      columns: Json;
+      column_sources: Json;
+    }>(({ from, to }) =>
+      supabase
+        .from("rider_reports")
+        .select("id, rider_id, data, columns, column_sources")
+        .eq("report_id", sheet.report_id)
+        .order("id", { ascending: true })
+        .range(from, to),
+    );
+
+    const oldHeaders = new Set(Array.isArray(sheet.headers) ? sheet.headers.map(String) : []);
+    type RRWrite = {
+      company_id: string;
+      report_id: string;
+      rider_id: string;
+      data: Json;
+      columns: Json;
+      column_sources: Json;
+    };
+    const updates: (RRWrite & { id: string })[] = [];
+    const inserts: RRWrite[] = [];
+    const removeIds: string[] = [];
+    const filled = (v: unknown) => v !== undefined && v !== null && v !== "";
+    const withRow = (
+      baseData: Record<string, unknown>,
+      baseCols: string[],
+      baseSources: Record<string, string>,
+      row: Record<string, unknown> | undefined,
+    ) => {
+      if (!row) return { d: baseData, c: baseCols, s: baseSources };
+      const d = { ...baseData, ...row };
+      const s = { ...baseSources };
+      for (const [k, v] of Object.entries(row)) if (filled(v)) s[k] = data.sheetId;
+      return { d, c: unionColumns(baseCols, data.headers), s };
+    };
+
+    for (const rr of rrRows) {
+      const oldData = (rr.data ?? {}) as Record<string, unknown>;
+      const oldSources = (rr.column_sources ?? {}) as Record<string, string>;
+      const oldCols = Array.isArray(rr.columns) ? rr.columns.map(String) : Object.keys(oldData);
+      // This sheet's own cells come out first; another sheet's stay.
+      const mine = (k: string) =>
+        oldSources[k] === data.sheetId || (!oldSources[k] && oldHeaders.has(k));
+      const keptData: Record<string, unknown> = {};
+      const keptSources: Record<string, string> = {};
+      for (const [k, v] of Object.entries(oldData)) {
+        if (mine(k)) continue;
+        keptData[k] = v;
+        if (oldSources[k]) keptSources[k] = oldSources[k];
+      }
+      const keptCols = oldCols.filter((c) => !mine(c) || c in keptData);
+      const row = byRider.get(rr.rider_id);
+      byRider.delete(rr.rider_id);
+      if (!row && !Object.values(keptData).some(filled)) {
+        removeIds.push(rr.id);
+        continue;
+      }
+      const next = withRow(keptData, keptCols, keptSources, row);
+      if (
+        JSON.stringify(next.d) === JSON.stringify(oldData) &&
+        JSON.stringify(next.c) === JSON.stringify(oldCols) &&
+        JSON.stringify(next.s) === JSON.stringify(oldSources)
+      )
+        continue;
+      updates.push({
+        id: rr.id,
+        company_id: companyId,
+        report_id: sheet.report_id,
+        rider_id: rr.rider_id,
+        data: next.d as Json,
+        columns: next.c as Json,
+        column_sources: next.s as Json,
+      });
+    }
+    // Riders not in the report yet.
+    for (const [riderId, row] of byRider) {
+      const next = withRow({}, [], {}, row);
+      inserts.push({
+        company_id: companyId,
+        report_id: sheet.report_id,
+        rider_id: riderId,
+        data: next.d as Json,
+        columns: next.c as Json,
+        column_sources: next.s as Json,
+      });
+    }
+
+    const CHUNK = 300;
+    for (let i = 0; i < updates.length; i += CHUNK) {
+      const { error } = await supabase
+        .from("rider_reports")
+        .upsert(updates.slice(i, i + CHUNK), { onConflict: "id" });
+      if (error) throw new Error(error.message);
+    }
+    for (let i = 0; i < inserts.length; i += CHUNK) {
+      const { error } = await supabase.from("rider_reports").insert(inserts.slice(i, i + CHUNK));
+      if (error) throw new Error(error.message);
+    }
+    for (let i = 0; i < removeIds.length; i += 200) {
+      const { error } = await supabase
+        .from("rider_reports")
+        .delete()
+        .in("id", removeIds.slice(i, i + 200));
+      if (error) throw new Error(error.message);
+    }
+
+    const { count } = await supabase
+      .from("rider_reports")
+      .select("id", { count: "exact", head: true })
+      .eq("report_id", sheet.report_id);
+    await supabase
+      .from("report_sheets")
+      .update({
+        headers: data.headers as Json,
+        rider_count: matchedCount,
+        salary_link: { ...link.data, hash: data.hash } as Json,
+      })
+      .eq("id", data.sheetId);
+    await supabase
+      .from("reports")
+      .update({ rider_count: count ?? 0 })
+      .eq("id", sheet.report_id);
+
+    return {
+      synced: true,
+      count: count ?? 0,
+      changed: updates.length + inserts.length + removeIds.length,
+    };
+  });

@@ -414,6 +414,7 @@ export type Database = {
           id: string;
           report_id: string;
           rider_count: number;
+          salary_link: Json | null;
           storage_path: string | null;
         };
         Insert: {
@@ -424,6 +425,7 @@ export type Database = {
           id?: string;
           report_id: string;
           rider_count?: number;
+          salary_link?: Json | null;
           storage_path?: string | null;
         };
         Update: {
@@ -434,6 +436,7 @@ export type Database = {
           id?: string;
           report_id?: string;
           rider_count?: number;
+          salary_link?: Json | null;
           storage_path?: string | null;
         };
         Relationships: [

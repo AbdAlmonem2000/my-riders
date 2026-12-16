@@ -163,6 +163,41 @@ const dict = {
     ar: "فشل نشر التقرير الشهري",
     en: "Couldn't publish the monthly report",
   },
+  "invoices.publishReportRidersAll": {
+    ar: "المناديب اللي هيتنشروا (كل مناديب الشهر):",
+    en: "Riders to publish (all of the month's riders):",
+  },
+  "invoices.publishLinkLabel": {
+    ar: "ربط التقرير بالرواتب (يتحدث تلقائي)",
+    en: "Link the report to salaries (updates automatically)",
+  },
+  "invoices.publishLinkHint": {
+    ar: "أي تعديل في الرواتب أو الخصومات أو الفواتير للشهر ده يتنقل للتقرير الشهري لوحده، بنفس الأعمدة دي ولكل مناديب الشهر — من غير إشعار جديد للمناديب.",
+    en: "Any change to this month's salaries, deductions or invoices carries over to the monthly report by itself, with these columns and all of the month's riders — no new notification to riders.",
+  },
+  "invoices.publishLinkFailed": {
+    ar: "اتنشر التقرير بس فشل ربطه بالرواتب",
+    en: "The report was published but couldn't be linked",
+  },
+  "invoices.linkActive": {
+    ar: "التقرير الشهري مربوط ومتحدّث",
+    en: "Monthly report linked and up to date",
+  },
+  "invoices.linkSyncing": { ar: "بيتحدّث التقرير الشهري…", en: "Updating the monthly report…" },
+  "invoices.linkSyncError": {
+    ar: "فشل تحديث التقرير الشهري — افتح الصفحة تاني",
+    en: "Couldn't update the monthly report — reload the page",
+  },
+  "invoices.linkSyncFailed": {
+    ar: "فشل تحديث التقرير الشهري المربوط",
+    en: "Couldn't update the linked monthly report",
+  },
+  "invoices.linkRemove": { ar: "فك الربط", en: "Unlink" },
+  "invoices.linkRemoved": {
+    ar: "اتفك الربط — التقرير الشهري فضل زي ما هو",
+    en: "Unlinked — the monthly report stays as it is",
+  },
+  "invoices.linkRemoveFailed": { ar: "فشل فك الربط", en: "Couldn't unlink" },
   "admin.monthlyFromSalaries": {
     ar: "أو انشر التقرير من صفحة الرواتب واختار الأعمدة اللي تظهر — من غير إكسل.",
     en: "Or publish the report from the Salaries page, picking the columns to show — no Excel needed.",
