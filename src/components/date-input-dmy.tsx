@@ -157,7 +157,12 @@ export function DateInputDMY({
     setYear(fields.y);
   };
 
-  const padOnBlur = (v: string, set: (v: string) => void) => {
+  // Reads the field's own current text, not the render's state: when the
+  // field auto-jumps to the next one right after its 2nd digit, this blur
+  // fires before React has re-rendered with that digit — padding the stale
+  // one-digit state turned a typed "01" into "00" and "12" into "01".
+  const padOnBlur = (e: React.FocusEvent<HTMLInputElement>, set: (v: string) => void) => {
+    const v = digitsOnly(e.currentTarget.value);
     if (v.length === 1) set(v.padStart(2, "0"));
   };
 
@@ -201,9 +206,14 @@ export function DateInputDMY({
           const v = digitsOnly(e.target.value).slice(0, 2);
           setDay(v);
           emit(v, month, year);
+          // Like any date field: a full day (2 digits, or a single digit that
+          // can't start a valid two-digit day, e.g. "4") jumps to the month.
+          if (v.length === 2 || (v.length === 1 && Number(v) > 3)) {
+            monthRef.current?.focus();
+          }
         }}
         onFocus={selectOnFocus}
-        onBlur={() => padOnBlur(day, setDay)}
+        onBlur={(e) => padOnBlur(e, setDay)}
         inputMode="numeric"
         autoComplete="off"
         placeholder="DD"
@@ -218,12 +228,15 @@ export function DateInputDMY({
           const v = digitsOnly(e.target.value).slice(0, 2);
           setMonth(v);
           emit(day, v, year);
+          if (v.length === 2 || (v.length === 1 && Number(v) > 1)) {
+            yearRef.current?.focus();
+          }
         }}
         onKeyDown={(e) => {
           if (e.key === "Backspace" && month === "") dayRef.current?.focus();
         }}
         onFocus={selectOnFocus}
-        onBlur={() => padOnBlur(month, setMonth)}
+        onBlur={(e) => padOnBlur(e, setMonth)}
         inputMode="numeric"
         autoComplete="off"
         placeholder="MM"

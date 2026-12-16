@@ -730,6 +730,30 @@ export type Database = {
           },
         ];
       };
+      payroll_month_locks: {
+        Row: {
+          company_id: string;
+          month: number;
+          year: number;
+          locked_by: string | null;
+          locked_at: string;
+        };
+        Insert: {
+          company_id: string;
+          month: number;
+          year: number;
+          locked_by?: string | null;
+          locked_at?: string;
+        };
+        Update: {
+          company_id?: string;
+          month?: number;
+          year?: number;
+          locked_by?: string | null;
+          locked_at?: string;
+        };
+        Relationships: [];
+      };
       payroll_salary_notes: {
         Row: {
           company_id: string;

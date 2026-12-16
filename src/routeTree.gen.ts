@@ -30,6 +30,7 @@ import { Route as AuthenticatedAdminRidersRouteImport } from './routes/_authenti
 import { Route as AuthenticatedAdminReportsMonthlyRouteImport } from './routes/_authenticated/admin/reports-monthly'
 import { Route as AuthenticatedAdminReportsRouteImport } from './routes/_authenticated/admin/reports'
 import { Route as AuthenticatedAdminOverviewMonthlyRouteImport } from './routes/_authenticated/admin/overview-monthly'
+import { Route as AuthenticatedAdminOverviewInsightsRouteImport } from './routes/_authenticated/admin/overview-insights'
 import { Route as AuthenticatedAdminOperatingCardsRouteImport } from './routes/_authenticated/admin/operating-cards'
 import { Route as AuthenticatedAdminNotificationsRouteImport } from './routes/_authenticated/admin/notifications'
 import { Route as AuthenticatedAdminLettersRouteImport } from './routes/_authenticated/admin/letters'
@@ -157,6 +158,12 @@ const AuthenticatedAdminOverviewMonthlyRoute =
     path: '/overview-monthly',
     getParentRoute: () => AuthenticatedAdminRouteRoute,
   } as any)
+const AuthenticatedAdminOverviewInsightsRoute =
+  AuthenticatedAdminOverviewInsightsRouteImport.update({
+    id: '/overview-insights',
+    path: '/overview-insights',
+    getParentRoute: () => AuthenticatedAdminRouteRoute,
+  } as any)
 const AuthenticatedAdminOperatingCardsRoute =
   AuthenticatedAdminOperatingCardsRouteImport.update({
     id: '/operating-cards',
@@ -236,6 +243,7 @@ export interface FileRoutesByFullPath {
   '/admin/letters': typeof AuthenticatedAdminLettersRoute
   '/admin/notifications': typeof AuthenticatedAdminNotificationsRoute
   '/admin/operating-cards': typeof AuthenticatedAdminOperatingCardsRoute
+  '/admin/overview-insights': typeof AuthenticatedAdminOverviewInsightsRoute
   '/admin/overview-monthly': typeof AuthenticatedAdminOverviewMonthlyRoute
   '/admin/reports': typeof AuthenticatedAdminReportsRoute
   '/admin/reports-monthly': typeof AuthenticatedAdminReportsMonthlyRoute
@@ -266,6 +274,7 @@ export interface FileRoutesByTo {
   '/admin/letters': typeof AuthenticatedAdminLettersRoute
   '/admin/notifications': typeof AuthenticatedAdminNotificationsRoute
   '/admin/operating-cards': typeof AuthenticatedAdminOperatingCardsRoute
+  '/admin/overview-insights': typeof AuthenticatedAdminOverviewInsightsRoute
   '/admin/overview-monthly': typeof AuthenticatedAdminOverviewMonthlyRoute
   '/admin/reports': typeof AuthenticatedAdminReportsRoute
   '/admin/reports-monthly': typeof AuthenticatedAdminReportsMonthlyRoute
@@ -300,6 +309,7 @@ export interface FileRoutesById {
   '/_authenticated/admin/letters': typeof AuthenticatedAdminLettersRoute
   '/_authenticated/admin/notifications': typeof AuthenticatedAdminNotificationsRoute
   '/_authenticated/admin/operating-cards': typeof AuthenticatedAdminOperatingCardsRoute
+  '/_authenticated/admin/overview-insights': typeof AuthenticatedAdminOverviewInsightsRoute
   '/_authenticated/admin/overview-monthly': typeof AuthenticatedAdminOverviewMonthlyRoute
   '/_authenticated/admin/reports': typeof AuthenticatedAdminReportsRoute
   '/_authenticated/admin/reports-monthly': typeof AuthenticatedAdminReportsMonthlyRoute
@@ -334,6 +344,7 @@ export interface FileRouteTypes {
     | '/admin/letters'
     | '/admin/notifications'
     | '/admin/operating-cards'
+    | '/admin/overview-insights'
     | '/admin/overview-monthly'
     | '/admin/reports'
     | '/admin/reports-monthly'
@@ -364,6 +375,7 @@ export interface FileRouteTypes {
     | '/admin/letters'
     | '/admin/notifications'
     | '/admin/operating-cards'
+    | '/admin/overview-insights'
     | '/admin/overview-monthly'
     | '/admin/reports'
     | '/admin/reports-monthly'
@@ -397,6 +409,7 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/letters'
     | '/_authenticated/admin/notifications'
     | '/_authenticated/admin/operating-cards'
+    | '/_authenticated/admin/overview-insights'
     | '/_authenticated/admin/overview-monthly'
     | '/_authenticated/admin/reports'
     | '/_authenticated/admin/reports-monthly'
@@ -570,6 +583,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminOverviewMonthlyRouteImport
       parentRoute: typeof AuthenticatedAdminRouteRoute
     }
+    '/_authenticated/admin/overview-insights': {
+      id: '/_authenticated/admin/overview-insights'
+      path: '/overview-insights'
+      fullPath: '/admin/overview-insights'
+      preLoaderRoute: typeof AuthenticatedAdminOverviewInsightsRouteImport
+      parentRoute: typeof AuthenticatedAdminRouteRoute
+    }
     '/_authenticated/admin/operating-cards': {
       id: '/_authenticated/admin/operating-cards'
       path: '/operating-cards'
@@ -654,6 +674,7 @@ interface AuthenticatedAdminRouteRouteChildren {
   AuthenticatedAdminLettersRoute: typeof AuthenticatedAdminLettersRoute
   AuthenticatedAdminNotificationsRoute: typeof AuthenticatedAdminNotificationsRoute
   AuthenticatedAdminOperatingCardsRoute: typeof AuthenticatedAdminOperatingCardsRoute
+  AuthenticatedAdminOverviewInsightsRoute: typeof AuthenticatedAdminOverviewInsightsRoute
   AuthenticatedAdminOverviewMonthlyRoute: typeof AuthenticatedAdminOverviewMonthlyRoute
   AuthenticatedAdminReportsRoute: typeof AuthenticatedAdminReportsRoute
   AuthenticatedAdminReportsMonthlyRoute: typeof AuthenticatedAdminReportsMonthlyRoute
@@ -678,6 +699,8 @@ const AuthenticatedAdminRouteRouteChildren: AuthenticatedAdminRouteRouteChildren
     AuthenticatedAdminNotificationsRoute: AuthenticatedAdminNotificationsRoute,
     AuthenticatedAdminOperatingCardsRoute:
       AuthenticatedAdminOperatingCardsRoute,
+    AuthenticatedAdminOverviewInsightsRoute:
+      AuthenticatedAdminOverviewInsightsRoute,
     AuthenticatedAdminOverviewMonthlyRoute:
       AuthenticatedAdminOverviewMonthlyRoute,
     AuthenticatedAdminReportsRoute: AuthenticatedAdminReportsRoute,

@@ -46,7 +46,12 @@ import { useLanguage } from "@/lib/i18n";
 import { GRID_TABLE, MonthYearPicker } from "@/components/accounts/shared";
 import { InvoiceDetail } from "@/components/accounts/invoice-detail";
 import { AccountsPageHeader } from "@/components/accounts/page-header";
-import { useAccountsAccess, useAccountsPeriod } from "@/components/accounts/use-accounts";
+import {
+  useAccountsAccess,
+  useAccountsPeriod,
+  useMonthLock,
+} from "@/components/accounts/use-accounts";
+import { MonthLockBar } from "@/components/accounts/month-lock";
 import {
   notifyPayrollChanged,
   useLinkedReportAutoSync,
@@ -64,10 +69,17 @@ function AdminInvoices() {
   const createInvoiceFn = useServerFn(createInvoice);
   const deleteInvoiceFn = useServerFn(deleteInvoice);
 
-  const { canEdit, companyId, viewOnly, isStaff } = useAccountsAccess("invoices");
+  const { canEdit: canEditAccess, companyId, viewOnly, isStaff } = useAccountsAccess("invoices");
   // A change here carries over to a monthly report linked to the salaries.
-  useLinkedReportAutoSync(companyId, canEdit && !isStaff, t, lang);
+  useLinkedReportAutoSync(companyId, canEditAccess && !isStaff, t, lang);
   const { month, year, setMonth, setYear, ready: periodReady } = useAccountsPeriod();
+  // A locked month (salaries final, locked from the Salaries page) can't be
+  // edited here either until it's unlocked.
+  const lock = useMonthLock(companyId, month, year);
+  const canEdit = canEditAccess && !lock.locked && !lock.loading;
+  const lockBar = lock.locked ? (
+    <MonthLockBar locked lockedAt={lock.lockedAt} canToggle={false} t={t} />
+  ) : null;
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
 
   const invoicesQueryKey = ["payroll-invoices", month, year];
@@ -124,16 +136,19 @@ function AdminInvoices() {
 
   if (selectedInvoiceId && companyId) {
     return (
-      <InvoiceDetail
-        invoiceId={selectedInvoiceId}
-        canEdit={canEdit}
-        companyId={companyId}
-        month={month}
-        year={year}
-        onBack={() => setSelectedInvoiceId(null)}
-        t={t}
-        lang={lang}
-      />
+      <div className="space-y-4">
+        {lockBar}
+        <InvoiceDetail
+          invoiceId={selectedInvoiceId}
+          canEdit={canEdit}
+          companyId={companyId}
+          month={month}
+          year={year}
+          onBack={() => setSelectedInvoiceId(null)}
+          t={t}
+          lang={lang}
+        />
+      </div>
     );
   }
 
@@ -152,6 +167,7 @@ function AdminInvoices() {
           onYearChange={setYear}
           lang={lang}
         />
+        {lockBar}
       </AccountsPageHeader>
 
       <Card>

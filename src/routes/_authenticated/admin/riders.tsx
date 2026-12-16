@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { DEFAULT_SORT, SortPicker, sortRows, type SortState } from "@/components/sort-picker";
 import { toast } from "sonner";
 import {
   Ban,
@@ -921,6 +922,7 @@ function AdminRiders() {
   const [rosterUploading, setRosterUploading] = useState(false);
   const rosterFileRef = useRef<HTMLInputElement>(null);
   const [riderSearch, setRiderSearch] = useState("");
+  const [riderSort, setRiderSort] = useState<SortState>(DEFAULT_SORT);
   const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
   const [extraFilter, setExtraFilter] = useState<ExtraFilterState>({});
   const extraFilterOptions = useMemo(
@@ -1057,8 +1059,10 @@ function AdminRiders() {
       result = result.filter((r) => areaFilter.has(r.area?.trim() || ""));
     }
     result = result.filter((r) => matchesExtraFilter(r.extra, extraFilter));
-    return result;
-  }, [ridersQuery.data, riderSearch, areaFilter, extraFilter]);
+    return sortRows(result, riderSort, (r, f) =>
+      f === "name" ? r.rider_name : f === "iqama" ? r.iqama_number : r.id_number,
+    );
+  }, [ridersQuery.data, riderSearch, areaFilter, extraFilter, riderSort]);
 
   const allVisibleSelected =
     filteredRiders.length > 0 && filteredRiders.every((r) => selectedIds.has(r.id));
@@ -1488,6 +1492,7 @@ function AdminRiders() {
                     onChange={setExtraFilter}
                     t={t}
                   />
+                  <SortPicker value={riderSort} onChange={setRiderSort} t={t} />
                 </div>
                 {canEditRiders && filteredRiders.length > 0 && (
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2">

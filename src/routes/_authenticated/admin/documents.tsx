@@ -32,6 +32,7 @@ import { StatusBadge } from "@/components/doc-status-badge";
 import { DateInputDMY } from "@/components/date-input-dmy";
 import { AreaFilterPicker } from "@/components/area-filter-picker";
 import { ExtraFilterPickers } from "@/components/extra-filter-picker";
+import { DEFAULT_SORT, SortPicker, sortRows, type SortState } from "@/components/sort-picker";
 import {
   buildExtraFilterOptions,
   matchesExtraFilter,
@@ -1500,6 +1501,7 @@ function AdminDocuments() {
   const [missingDocTypeFilter, setMissingDocTypeFilter] = useState<"all" | DocType>("all");
   const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
   const [extraFilter, setExtraFilter] = useState<ExtraFilterState>({});
+  const [riderSort, setRiderSort] = useState<SortState>(DEFAULT_SORT);
   const extraFilterOptions = useMemo(
     () => buildExtraFilterOptions(ridersQuery.data ?? []),
     [ridersQuery.data],
@@ -1531,9 +1533,12 @@ function AdminDocuments() {
       result = result.filter((r) => areaFilter.has(r.area?.trim() || ""));
     }
     result = result.filter((r) => matchesExtraFilter(r.extra, extraFilter));
-    return result;
+    return sortRows(result, riderSort, (r, f) =>
+      f === "name" ? r.rider_name : f === "iqama" ? r.iqama_number : r.id_number,
+    );
   }, [
     ridersQuery.data,
+    riderSort,
     search,
     statusFilter,
     missingDocTypeFilter,
@@ -1789,6 +1794,7 @@ function AdminDocuments() {
                   onChange={setExtraFilter}
                   t={t}
                 />
+                <SortPicker value={riderSort} onChange={setRiderSort} t={t} />
               </div>
               {filteredRiders.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">

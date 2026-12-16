@@ -104,6 +104,9 @@ import { formatDate } from "@/lib/date-format";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
 import { fetchAllRows } from "@/lib/supabase-paginate";
 
+const CARD_SEARCH_FIELDS = ["all", "name", "iqama", "id", "card", "plate"] as const;
+type CardSearchField = (typeof CARD_SEARCH_FIELDS)[number];
+
 export const Route = createFileRoute("/_authenticated/admin/operating-cards")({
   component: AdminOperatingCards,
 });
@@ -1010,6 +1013,7 @@ function AdminOperatingCards() {
   const stockUrlFn = useServerFn(getOperatingCardStockFileUrl);
   const [addCardOpen, setAddCardOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [searchField, setSearchField] = useState<CardSearchField>("all");
   const [bulkOpen, setBulkOpen] = useState(false);
   const [editingGroupKey, setEditingGroupKey] = useState<string | null>(null);
   const [deletingGroupKey, setDeletingGroupKey] = useState<string | null>(null);
@@ -1292,15 +1296,20 @@ function AdminOperatingCards() {
     let result = rows;
     const q = search.trim().toLowerCase();
     if (q) {
+      // The search-type picker narrows which field the typed text is
+      // matched against, so a bare number isn't ambiguous (is it a card,
+      // a plate, an Iqama?). "all" keeps the old match-anything behaviour.
+      const has = (v: string | null | undefined) => (v ?? "").toLowerCase().includes(q);
+      const f = searchField;
       result = result.filter(
         (g) =>
-          g.cardNumber.toLowerCase().includes(q) ||
-          (g.plateNumber ?? "").toLowerCase().includes(q) ||
+          ((f === "all" || f === "card") && has(g.cardNumber)) ||
+          ((f === "all" || f === "plate") && has(g.plateNumber)) ||
           g.riders.some(
             (r) =>
-              (r.riderName ?? "").toLowerCase().includes(q) ||
-              (r.iqamaNumber ?? "").toLowerCase().includes(q) ||
-              (r.idNumber ?? "").toLowerCase().includes(q),
+              ((f === "all" || f === "name") && has(r.riderName)) ||
+              ((f === "all" || f === "iqama") && has(r.iqamaNumber)) ||
+              ((f === "all" || f === "id") && has(r.idNumber)),
           ),
       );
     }
@@ -1317,7 +1326,7 @@ function AdminOperatingCards() {
     }
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, search, areaFilter, statusFilter, typeFilter]);
+  }, [rows, search, searchField, areaFilter, statusFilter, typeFilter]);
 
   // Ticked cards (by row key). Only the ones still shown count — changing a
   // filter never acts on cards you can't see.
@@ -1692,13 +1701,29 @@ function AdminOperatingCards() {
           </CardDescription>
           {/* Search on its own full-width row, filters on the row below — so
               the search box never gets squeezed as filters are added. */}
-          <div className="pt-2">
-            <div className="relative">
+          <div className="flex flex-col gap-2 pt-2 sm:flex-row">
+            <Select value={searchField} onValueChange={(v) => setSearchField(v as CardSearchField)}>
+              <SelectTrigger className="sm:w-48">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {CARD_SEARCH_FIELDS.map((f) => (
+                  <SelectItem key={f} value={f}>
+                    {t(`operatingCards.searchBy.${f}` as TranslationKey)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <div className="relative flex-1">
               <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={t("operatingCards.searchPlaceholder")}
+                placeholder={
+                  searchField === "all"
+                    ? t("operatingCards.searchPlaceholder")
+                    : t(`operatingCards.searchBy.${searchField}` as TranslationKey)
+                }
                 className="ps-9"
               />
             </div>

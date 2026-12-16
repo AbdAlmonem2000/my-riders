@@ -1935,3 +1935,68 @@ export const setSalaryNote = createServerFn({ method: "POST" })
     if (error) throw new Error(error.message);
     return { ok: true };
   });
+
+// ------------------------------------------------------------
+// Month lock: once a month's salaries are final, locking it stops every
+// change to that month's money (enforced by database triggers — see the
+// payroll_month_locks migration). Read with the caller's own client.
+// ------------------------------------------------------------
+export type MonthLock = { locked: boolean; lockedAt: string | null; supported: boolean };
+
+export async function getMonthLock(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  companyId: string,
+  month: number,
+  year: number,
+): Promise<MonthLock> {
+  const { data, error } = await supabase
+    .from("payroll_month_locks")
+    .select("locked_at")
+    .eq("company_id", companyId)
+    .eq("month", month)
+    .eq("year", year)
+    .maybeSingle();
+  // Before the migration runs the table doesn't exist — never locked.
+  if (error) return { locked: false, lockedAt: null, supported: false };
+  return { locked: !!data, lockedAt: data?.locked_at ?? null, supported: true };
+}
+
+export const setMonthLock = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(
+    zodInput(
+      z.object({
+        month: z.number().int().min(1).max(12),
+        year: z.number().int().min(2000).max(2100),
+        locked: z.boolean(),
+      }),
+    ),
+  )
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    // Only someone with full access to the Salaries page may lock/unlock.
+    const companyId = await resolveAccountsCompany(supabase, userId, "salaries", true);
+    if (data.locked) {
+      const { error } = await supabase.from("payroll_month_locks").upsert(
+        {
+          company_id: companyId,
+          month: data.month,
+          year: data.year,
+          locked_by: userId,
+          locked_at: new Date().toISOString(),
+        },
+        { onConflict: "company_id,year,month" },
+      );
+      if (error) throw new Error(error.message);
+    } else {
+      const { error } = await supabase
+        .from("payroll_month_locks")
+        .delete()
+        .eq("company_id", companyId)
+        .eq("month", data.month)
+        .eq("year", data.year);
+      if (error) throw new Error(error.message);
+    }
+    return { ok: true };
+  });

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { checkIsAdmin } from "@/lib/reports.functions";
+import { supabase } from "@/integrations/supabase/client";
+import { getMonthLock, setMonthLock } from "@/lib/payroll-invoices.functions";
 
 // Shared by every page under "الحسابات": the caller's company and whether
 // they can edit (invoicesAccess), plus the selected month — remembered in
@@ -76,4 +78,29 @@ export function useAccountsPeriod() {
     save(month, y);
   };
   return { month, year, setMonth, setYear, ready };
+}
+
+// Whether the selected month is locked (salaries final). Shared by the
+// Salaries and Invoices pages: a locked month is read-only on both, and only
+// the Salaries page offers the lock/unlock button.
+export function useMonthLock(companyId: string | null, month: string, year: string) {
+  const queryClient = useQueryClient();
+  const setLockFn = useServerFn(setMonthLock);
+  const key = ["payroll-month-lock", companyId, month, year];
+  const query = useQuery({
+    queryKey: key,
+    queryFn: () => getMonthLock(supabase, companyId as string, Number(month), Number(year)),
+    enabled: !!companyId && year.length === 4,
+  });
+  const setLocked = async (locked: boolean) => {
+    await setLockFn({ data: { month: Number(month), year: Number(year), locked } });
+    await queryClient.invalidateQueries({ queryKey: key });
+  };
+  return {
+    locked: !!query.data?.locked,
+    lockedAt: query.data?.lockedAt ?? null,
+    supported: query.data?.supported ?? false,
+    loading: query.isLoading,
+    setLocked,
+  };
 }

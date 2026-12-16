@@ -14,6 +14,7 @@ import {
   Building2,
   CalendarClock,
   CalendarDays,
+  Target,
   CalendarRange,
   ChevronDown,
   CreditCard,
@@ -47,7 +48,12 @@ import { NAV_LINK_ACTIVE_CLASS, NAV_LINK_CLASS } from "@/components/nav-link-sty
 import { MobileNavDrawer } from "@/components/mobile-nav-drawer";
 import { UserMenu } from "@/components/user-menu";
 import { checkIsAdmin } from "@/lib/reports.functions";
-import { computeDocStatus, docTypeNeedsExpiry, isCustomDocType } from "@/lib/document-status";
+import {
+  computeDocStatus,
+  docTypeNeedsExpiry,
+  isCustomDocType,
+  isOperatingCardDocType,
+} from "@/lib/document-status";
 import { formatDateTime } from "@/lib/date-format";
 import { listAnnouncements, markAnnouncementsRead } from "@/lib/announcements.functions";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
@@ -249,6 +255,12 @@ const NAV_TABS: NavEntry[] = [
         icon: CalendarRange,
         exact: false,
       },
+      {
+        to: "/admin/overview-insights",
+        key: "admin.navOverviewInsights",
+        icon: Target,
+        exact: false,
+      },
     ],
   },
   { to: "/admin/riders" as const, key: "admin.navRiders" as const, icon: Users, exact: false },
@@ -379,6 +391,7 @@ interface PagePermissions {
 const PAGE_ACCESS: Record<string, (d: PagePermissions) => boolean> = {
   "/admin": (d) => d.overviewAccess && d.overviewDailyAccess,
   "/admin/overview-monthly": (d) => d.overviewAccess,
+  "/admin/overview-insights": (d) => d.overviewAccess && d.overviewDailyAccess,
   "/admin/riders": (d) => d.ridersAccess !== "none",
   "/admin/reports": (d) => d.reportsAccess !== "none" && d.reportsDailyAccess,
   "/admin/reports-monthly": (d) => d.reportsAccess !== "none",
@@ -471,11 +484,12 @@ function AdminLayout() {
         doc_type: string;
         expiry_date: string | null;
         label: string | null;
+        card_number: string | null;
         riders: { rider_name: string | null } | null;
       }>(({ from, to }) =>
         supabase
           .from("rider_documents")
-          .select("id, rider_id, doc_type, expiry_date, label, riders(rider_name)")
+          .select("id, rider_id, doc_type, expiry_date, label, card_number, riders(rider_name)")
           .not("expiry_date", "is", null)
           .lte("expiry_date", expiryCutoff)
           .order("id", { ascending: true })
@@ -484,36 +498,52 @@ function AdminLayout() {
     enabled: !!adminCheck.data?.isAdmin,
     refetchInterval: 5 * 60_000,
   });
-  const expiringDocsCount = useMemo(
-    () =>
-      (expiringDocsQuery.data ?? []).filter(
-        (d) => computeDocStatus(d.expiry_date).status === "expired",
-      ).length,
-    [expiringDocsQuery.data],
-  );
+  // One operating card is stored as one document row per rider sharing it —
+  // a card shared by three riders would otherwise count (and alert) three
+  // times. Grouping by (doc type, card number) makes it one alert per card,
+  // the same grouping the Expiry Alerts page itself uses, so the badge, the
+  // bell and the page all show the same real number.
+  const expiringDocGroups = useMemo(() => {
+    type ExpiringDoc = NonNullable<(typeof expiringDocsQuery)["data"]>[number];
+    const groups = new Map<string, { first: ExpiringDoc; names: string[] }>();
+    for (const d of expiringDocsQuery.data ?? []) {
+      const card = d.card_number?.trim();
+      const key = isOperatingCardDocType(d.doc_type) && card ? `${d.doc_type}::${card}` : d.id;
+      const name = d.riders?.rider_name || "—";
+      const g = groups.get(key);
+      if (g) g.names.push(name);
+      else groups.set(key, { first: d, names: [name] });
+    }
+    return [...groups.entries()].map(([key, g]) => ({ key, ...g }));
+  }, [expiringDocsQuery.data]);
 
   const expiryAlerts = useMemo<ExpiryAlertItem[]>(() => {
-    return (expiringDocsQuery.data ?? [])
-      .filter((d) => docTypeNeedsExpiry(d.doc_type))
-      .map((d) => ({ ...d, daysLeft: computeDocStatus(d.expiry_date).daysLeft }))
+    return expiringDocGroups
+      .filter((g) => docTypeNeedsExpiry(g.first.doc_type))
+      .map((g) => ({ ...g, daysLeft: computeDocStatus(g.first.expiry_date).daysLeft }))
       .filter(
-        (d): d is typeof d & { daysLeft: number } =>
-          d.daysLeft !== null && d.daysLeft <= expiryNotifyDays,
+        (g): g is typeof g & { daysLeft: number } =>
+          g.daysLeft !== null && g.daysLeft <= expiryNotifyDays,
       )
       .sort((a, b) => a.daysLeft - b.daysLeft)
-      .map((d) => {
-        const riderName = d.riders?.rider_name || "—";
+      .map((g) => {
+        const d = g.first;
         const docLabel = isCustomDocType(d.doc_type)
           ? (d.label ?? "")
           : t(`documents.type.${d.doc_type}` as TranslationKey);
+        const card = d.card_number?.trim();
+        const title =
+          isOperatingCardDocType(d.doc_type) && card
+            ? `${docLabel} ${card} — ${g.names.join("، ")}`
+            : `${g.names[0]} — ${docLabel}`;
         return {
-          id: d.id,
-          title: `${riderName} — ${docLabel}`,
-          status: d.daysLeft <= 0 ? ("expired" as const) : ("warning" as const),
-          daysLeft: d.daysLeft,
+          id: g.key,
+          title,
+          status: g.daysLeft <= 0 ? ("expired" as const) : ("warning" as const),
+          daysLeft: g.daysLeft,
         };
       });
-  }, [expiringDocsQuery.data, expiryNotifyDays, t]);
+  }, [expiringDocGroups, expiryNotifyDays, t]);
 
   // Same idea, for the company's own official documents (commercial
   // register, tax certificate, ...) — badges the Company Profile nav item.
@@ -645,7 +675,7 @@ function AdminLayout() {
   const renderNavLink = (tab: NavLeaf, collapsed: boolean) => {
     const badgeCount =
       tab.to === "/admin/expiry-alerts"
-        ? expiringDocsCount
+        ? expiryAlerts.length
         : tab.to === "/admin/company-profile"
           ? expiringCompanyDocsCount
           : 0;

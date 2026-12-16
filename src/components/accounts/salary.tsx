@@ -690,6 +690,7 @@ export function MonthlySummaryView({
   year,
   canEdit,
   showUserFilter = false,
+  canPublish,
   onBack,
   t,
   lang,
@@ -701,6 +702,9 @@ export function MonthlySummaryView({
   // The "filter by user" picker reads the company's staff list, which only
   // the company admin may read.
   showUserFilter?: boolean;
+  // Publishing the table as the monthly report stays possible on a locked
+  // month (it doesn't change the salaries); defaults to canEdit.
+  canPublish?: boolean;
   onBack?: () => void;
   t: (key: TranslationKey) => string;
   lang: Lang;
@@ -2493,7 +2497,7 @@ export function MonthlySummaryView({
                       <Download className="h-3.5 w-3.5" />
                       {t("invoices.exportButton")}
                     </Button>
-                    {canEdit && (
+                    {(canPublish ?? canEdit) && (
                       <Button
                         size="sm"
                         variant="outline"
