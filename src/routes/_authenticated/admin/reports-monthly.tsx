@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
@@ -13,6 +13,7 @@ import {
   MoreVertical,
   Trash2,
   Upload,
+  Wallet,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -684,6 +685,31 @@ function AdminReportsMonthly() {
               {t("admin.monthlyUploadCardTitle")}
             </CardTitle>
             <CardDescription>{t("admin.monthlyUploadCardDesc")}</CardDescription>
+            {adminCheck.data?.salariesAccess === "full" && (
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-muted-foreground">
+                <span>{t("admin.monthlyFromSalaries")}</span>
+                <Button asChild size="sm" variant="outline" className="h-7 gap-1.5 text-xs">
+                  <Link
+                    to="/admin/salaries"
+                    onClick={() => {
+                      // The Salaries page opens on the month picked here.
+                      try {
+                        if (/^\d{4}$/.test(uploadYear))
+                          localStorage.setItem(
+                            "accountsPeriod",
+                            JSON.stringify({ month: uploadMonth, year: uploadYear }),
+                          );
+                      } catch {
+                        // Not remembered — it opens on its own month.
+                      }
+                    }}
+                  >
+                    <Wallet className="h-3.5 w-3.5" />
+                    {t("admin.monthlyFromSalariesButton")}
+                  </Link>
+                </Button>
+              </div>
+            )}
           </CardHeader>
           <CardContent>
             <form onSubmit={handleUpload} className="grid gap-4 md:grid-cols-4">

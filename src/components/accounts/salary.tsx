@@ -17,6 +17,7 @@ import {
   Trash2,
   RotateCcw,
   Undo2,
+  Upload,
   X,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -90,6 +91,8 @@ import {
   type MonthDeductions,
 } from "@/lib/payroll-deductions.functions";
 import { monthLabel } from "@/lib/month-label";
+import { uploadReport } from "@/lib/reports.functions";
+import { usePushDispatch } from "@/lib/push-client";
 import { errText } from "@/lib/error-text";
 import type { Lang, TranslationKey } from "@/lib/i18n";
 import { RiderCount } from "@/components/accounts/page-header";
@@ -134,6 +137,33 @@ const NEGATIVE_STICKY_BG =
   "bg-background bg-[linear-gradient(rgb(254_242_242),rgb(254_242_242))] dark:bg-[linear-gradient(rgb(69_10_10/0.4),rgb(69_10_10/0.4))]";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+// A rider whose salary came out negative didn't pay all their deductions:
+// the shortfall is carried to a later month. It's shared across that
+// rider's deductions in proportion to each one, so every deduction shows
+// how much of it was carried. Keys: "sc:<columnId>" and "ded:<listId>".
+function carriedParts(
+  r: SalaryRow,
+  deductionColumnIds: string[],
+  lists: { id: string }[],
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (r.net >= 0) return out;
+  const parts: [string, number][] = [];
+  for (const id of deductionColumnIds) {
+    const v = r.summaryValues[id] ?? 0;
+    if (v > 0) parts.push([`sc:${id}`, v]);
+  }
+  for (const l of lists) {
+    const v = r.deductions[l.id]?.amount ?? 0;
+    if (v > 0) parts.push([`ded:${l.id}`, v]);
+  }
+  const owed = parts.reduce((s, [, v]) => s + v, 0);
+  if (owed <= 0) return out;
+  const share = Math.min(1, -r.net / owed);
+  for (const [k, v] of parts) out[k] = v * share;
+  return out;
+}
 
 // A deduction list applied with 0% is "show the totals only": nothing is
 // taken automatically, each rider's cell shows what they owe, and the
@@ -478,6 +508,162 @@ function MonthDeductionControl({
         </p>
       )}
     </div>
+  );
+}
+
+// Publishes the salary table as the month's report (the "تقرير شهري" page),
+// the same as uploading an Excel there: the columns picked here (out of
+// the ones shown in the table), one row per rider shown.
+type PublishColumn = { key: string; label: string };
+function PublishReportDialog({
+  open,
+  onOpenChange,
+  columns,
+  riderCount,
+  periodLabel,
+  t,
+  onPublish,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  columns: PublishColumn[];
+  riderCount: number;
+  periodLabel: string;
+  t: (key: TranslationKey) => string;
+  onPublish: (input: {
+    keys: string[];
+    mode: "new" | "replace" | "merge";
+    note: string;
+  }) => Promise<void>;
+}) {
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [mode, setMode] = useState<"new" | "replace" | "merge">("new");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    setPicked(new Set(columns.map((c) => c.key)));
+    setMode("new");
+    setNote("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  const modes: {
+    value: "new" | "replace" | "merge";
+    label: TranslationKey;
+    hint: TranslationKey;
+  }[] = [
+    { value: "new", label: "admin.monthlyModeNew", hint: "admin.monthlyModeNewHint" },
+    { value: "replace", label: "admin.monthlyModeReplace", hint: "admin.monthlyModeReplaceHint" },
+    { value: "merge", label: "admin.monthlyModeMerge", hint: "admin.monthlyModeMergeHint" },
+  ];
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await onPublish({
+        keys: columns.filter((c) => picked.has(c.key)).map((c) => c.key),
+        mode,
+        note,
+      });
+      onOpenChange(false);
+    } catch {
+      // The caller already showed the error; the dialog stays open.
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>
+            {t("invoices.publishReportTitle")} — {periodLabel}
+          </DialogTitle>
+          <DialogDescription>{t("invoices.publishReportDesc")}</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="text-xs">{t("invoices.publishReportColumns")}</Label>
+              <div className="flex gap-1">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs"
+                  onClick={() => setPicked(new Set(columns.map((c) => c.key)))}
+                >
+                  {t("invoices.publishSelectAll")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs"
+                  onClick={() => setPicked(new Set())}
+                >
+                  {t("invoices.publishSelectNone")}
+                </Button>
+              </div>
+            </div>
+            <div className="grid max-h-64 grid-cols-1 gap-1 overflow-y-auto rounded-md border p-2 sm:grid-cols-2">
+              {columns.map((c) => (
+                <label key={c.key} className="flex cursor-pointer items-center gap-2 text-sm">
+                  <Checkbox
+                    checked={picked.has(c.key)}
+                    onCheckedChange={(v) =>
+                      setPicked((prev) => {
+                        const next = new Set(prev);
+                        if (v) next.add(c.key);
+                        else next.delete(c.key);
+                        return next;
+                      })
+                    }
+                  />
+                  <span className="truncate">{c.label}</span>
+                </label>
+              ))}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {t("invoices.publishReportColumnsHint")}
+            </p>
+          </div>
+          <div className="space-y-2">
+            {modes.map((m) => (
+              <label
+                key={m.value}
+                className={`flex cursor-pointer items-start gap-2 rounded-md border p-2 text-sm ${mode === m.value ? "border-primary bg-primary/5" : ""}`}
+              >
+                <input
+                  type="radio"
+                  name="publish-mode"
+                  className="mt-1"
+                  checked={mode === m.value}
+                  onChange={() => setMode(m.value)}
+                />
+                <span>
+                  <span className="font-medium">{t(m.label)}</span>
+                  <span className="block text-[11px] text-muted-foreground">{t(m.hint)}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">{t("admin.monthlyNoteLabel")}</Label>
+            <Input value={note} onChange={(e) => setNote(e.target.value)} />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t("invoices.publishReportRiders")} <RiderCount shown={riderCount} t={t} />
+          </p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+            {t("admin.cancel")}
+          </Button>
+          <Button onClick={submit} disabled={busy || picked.size === 0 || riderCount === 0}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+            {t("invoices.publishReportButton")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -954,12 +1140,54 @@ export function MonthlySummaryView({
     });
   }, [summaryQuery.data?.rows, deductionsQuery.data?.cells, appliedLists]);
 
+  // What's left of a deduction list after this month: what the rider owed
+  // on it, minus what was taken and what was removed. "Totals only" with
+  // nothing decided for the rider yet: nothing was taken.
+  const listLeftover = (r: SalaryRow, listId: string): number => {
+    const c = r.deductions[listId];
+    if (!c) return 0;
+    const left = round2(c.remainingBefore - (c.amount ?? 0) - c.waived);
+    return left > 0 ? left : 0;
+  };
+  // Lists whose leftover stays on them ("car:ded:<list id>" each, and
+  // "carried" for all of them) and lists whose leftover moves to the debts.
+  const sameModeLists = appliedLists.filter((l) => l.leftoverTo !== "debt");
+  const debtModeLists = appliedLists.filter((l) => l.leftoverTo === "debt");
+  // What moves to the debts ("مديونيات سابقة") this month — the same amount
+  // the carryover sync records: a negative salary, plus the leftover of every
+  // list set to move it there ("Totals only" with nothing decided: nothing).
+  const rowDebtMoved = (r: SalaryRow) =>
+    round2(
+      (r.net < 0 ? -r.net : 0) +
+        debtModeLists.reduce(
+          (s, l) =>
+            s +
+            (isPreviewList(l) && r.deductions[l.id]?.amount === null ? 0 : listLeftover(r, l.id)),
+          0,
+        ),
+    );
+  const rowCarriedOf = (r: SalaryRow, ref: string): number => {
+    if (ref.startsWith("car:ded:")) return listLeftover(r, ref.slice(8));
+    if (ref === "carried")
+      return round2(sameModeLists.reduce((s, l) => s + listLeftover(r, l.id), 0));
+    // What the rider owed on the lists that move their leftover to the debts.
+    if (ref === "debtTotal")
+      return round2(
+        debtModeLists.reduce((s, l) => s + (r.deductions[l.id]?.remainingBefore ?? 0), 0),
+      );
+    if (ref === "debtMoved") return rowDebtMoved(r);
+    return 0;
+  };
+  const isCarriedRef = (ref: string) =>
+    ref.startsWith("car:") || ref === "carried" || ref === "debtTotal" || ref === "debtMoved";
+
   // One part of a computed column, by name (see SalaryViewSettings).
   const partValue = (r: SalaryRow, ref: string): number => {
     const data = summaryQuery.data;
     if (!data) return 0;
     if (ref === "gross") return r.grandTotal;
     if (ref === "net") return r.net;
+    if (isCarriedRef(ref)) return rowCarriedOf(r, ref);
     if (ref.startsWith("inv:")) {
       const name = ref.slice(4);
       return data.invoices
@@ -987,6 +1215,7 @@ export function MonthlySummaryView({
   const sortValue = (r: SalaryRow, key: string): unknown => {
     if (key === "name") return r.riderName ?? r.matchedKey;
     if (key === "net") return r.net;
+    if (isCarriedRef(key)) return rowCarriedOf(r, key);
     if (key.startsWith("inv:")) return r.totalsByInvoice[key.slice(4)];
     if (key.startsWith("sc:")) return r.summaryValues[key.slice(3)];
     if (key.startsWith("ded:")) return r.deductions[key.slice(4)]?.amount;
@@ -1215,29 +1444,17 @@ export function MonthlySummaryView({
     const carried: Record<string, number> = {};
     let carriedTotal = 0;
     let paidNet = 0;
-    const dedRole = new Set(
-      (data?.summaryColumns ?? []).filter((c) => c.role === "deduction").map((c) => c.id),
-    );
+    const dedRole = (data?.summaryColumns ?? [])
+      .filter((c) => c.role === "deduction")
+      .map((c) => c.id);
     for (const r of salaryRows) {
       if (r.net >= 0) {
         paidNet += r.net;
         continue;
       }
-      const shortfall = -r.net;
-      carriedTotal += shortfall;
-      const parts: [string, number][] = [];
-      for (const id of dedRole) {
-        const v = r.summaryValues[id] ?? 0;
-        if (v > 0) parts.push([`sc:${id}`, v]);
-      }
-      for (const l of appliedLists) {
-        const v = r.deductions[l.id]?.amount ?? 0;
-        if (v > 0) parts.push([`ded:${l.id}`, v]);
-      }
-      const owed = parts.reduce((s, [, v]) => s + v, 0);
-      if (owed <= 0) continue;
-      const share = Math.min(1, shortfall / owed);
-      for (const [k, v] of parts) carried[k] = (carried[k] ?? 0) + v * share;
+      carriedTotal += -r.net;
+      for (const [k, v] of Object.entries(carriedParts(r, dedRole, appliedLists)))
+        carried[k] = (carried[k] ?? 0) + v;
     }
     const carriedDeductions = Object.values(carried).reduce((s, v) => s + v, 0);
     return {
@@ -1285,10 +1502,16 @@ export function MonthlySummaryView({
     for (const l of deductionsQuery.data?.lists ?? []) push(`ded:${l.id}`, `${l.name} (−)`, -1);
     push("gross", t("invoices.grossSalaryLabel"), 1);
     push("net", t("invoices.netSalaryLabel"), 1);
+    for (const l of appliedLists)
+      if (l.leftoverTo !== "debt")
+        push(`car:ded:${l.id}`, `${t("invoices.carriedPrefix")} ${l.name}`, 1);
+    push("carried", t("invoices.carriedColumn"), 1);
+    push("debtTotal", t("invoices.debtTotalColumn"), 1);
+    push("debtMoved", t("invoices.debtMovedColumn"), 1);
     for (const c of data?.availableColumns ?? [])
       push(`ex:${c.invoiceName}::${c.columnName}`, `${c.invoiceName} — ${c.columnName}`, 1);
     return out;
-  }, [summaryQuery.data, deductionsQuery.data?.lists, t]);
+  }, [summaryQuery.data, deductionsQuery.data?.lists, appliedLists, t]);
 
   const saveComputed = (col: ComputedColumn, hideOthers: boolean) => {
     updateView((prev) => {
@@ -1304,6 +1527,10 @@ export function MonthlySummaryView({
         ...(deductionsQuery.data?.lists ?? []).map((l) => `ded:${l.id}`),
         "gross",
         "net",
+        ...(deductionsQuery.data?.lists ?? []).map((l) => `car:ded:${l.id}`),
+        "carried",
+        "debtTotal",
+        "debtMoved",
         ...computed.filter((c) => c.id !== col.id).map((c) => `cmp:${c.id}`),
       ];
       return { computed, hidden: [...new Set(hidden)] };
@@ -1598,6 +1825,44 @@ export function MonthlySummaryView({
         </TableCell>
       ),
     });
+    const carriedSlot = (
+      ref: string,
+      label: string,
+    ): TableColumn & { ref: string; shown: boolean } => ({
+      ref,
+      shown: shown(ref),
+      key: ref,
+      label,
+      value: (r) => rowCarriedOf(r, ref),
+      head: (
+        <TableHead className={STICKY_HEAD}>
+          <SortButton sortKey={ref} sort={sort} onSort={onSort}>
+            {label}
+          </SortButton>
+        </TableHead>
+      ),
+      cell: (r) => {
+        const v = rowCarriedOf(r, ref);
+        return (
+          <TableCell
+            className={`text-xs whitespace-nowrap ${v > 0 ? "font-semibold text-amber-700 dark:text-amber-500" : "text-muted-foreground"}`}
+            dir="ltr"
+          >
+            {v.toLocaleString()}
+          </TableCell>
+        );
+      },
+    });
+    // Lists whose leftover stays on them: what's left of each, and of all.
+    for (const dl of sameModeLists)
+      slots.push(carriedSlot(`car:ded:${dl.id}`, `${t("invoices.carriedPrefix")} ${dl.name}`));
+    if (sameModeLists.length > 0) slots.push(carriedSlot("carried", t("invoices.carriedColumn")));
+    // Lists whose leftover moves to the debts: one pair for all of them —
+    // what was owed on them, and what moved to the debts (with a negative
+    // salary).
+    if (debtModeLists.length > 0)
+      slots.push(carriedSlot("debtTotal", t("invoices.debtTotalColumn")));
+    slots.push(carriedSlot("debtMoved", t("invoices.debtMovedColumn")));
 
     const computedCol = (c: ComputedColumn): TableColumn => ({
       key: `cmp:${c.id}`,
@@ -1655,6 +1920,61 @@ export function MonthlySummaryView({
     for (const c of atEnd) out.push(computedCol(c));
     return out;
   })();
+
+  // Publishing the table as the month's report (see PublishReportDialog).
+  const [publishOpen, setPublishOpen] = useState(false);
+  const uploadReportFn = useServerFn(uploadReport);
+  const dispatchPush = usePushDispatch();
+  const handlePublish = async (input: {
+    keys: string[];
+    mode: "new" | "replace" | "merge";
+    note: string;
+  }) => {
+    const cols = input.keys
+      .map((k) => tableColumns.find((c) => c.key === k))
+      .filter((c): c is (typeof tableColumns)[number] => !!c);
+    const rows = visibleRows.map((r) => {
+      const middle: Record<string, unknown> = {};
+      for (const c of cols) middle[c.label] = c.value(r);
+      return buildExportRow(
+        {
+          riderName: r.riderName,
+          iqamaNumber: r.iqamaNumber,
+          idNumber: r.idNumber,
+          area: r.area,
+          matchedKey: r.matchedKey ?? "",
+        },
+        middle,
+        t,
+      );
+    });
+    const headers = rows.length > 0 ? Object.keys(rows[0]) : [];
+    try {
+      const res = await uploadReportFn({
+        data: {
+          month: Number(month),
+          year: Number(year),
+          day: null,
+          fileName: `${t("invoices.tabSalary")} — ${monthLabel(Number(month), Number(year), lang)}`,
+          storagePath: null,
+          headers,
+          iqamaColumn: t("invoices.iqamaLabel"),
+          idColumn: t("invoices.idNumberLabel"),
+          nameColumn: t("admin.riderNameLabel"),
+          rows,
+          mode: input.mode,
+          note: input.note.trim() || null,
+        },
+      });
+      dispatchPush({ source: "report", id: res.reportId, updated: res.merged });
+      queryClient.invalidateQueries({ queryKey: ["admin-reports-monthly"] });
+      queryClient.invalidateQueries({ queryKey: ["report-sheets"] });
+      toast.success(`${t("invoices.publishReportDone")} (${res.count})`);
+    } catch (err) {
+      toast.error(errText(err, t("invoices.publishReportFailed")));
+      throw err;
+    }
+  };
 
   const handleExport = async () => {
     const data = summaryQuery.data;
@@ -1977,6 +2297,41 @@ export function MonthlySummaryView({
                         >
                           {t("invoices.netSalaryLabel")}
                         </DropdownMenuCheckboxItem>
+                        {sameModeLists.map((l) => (
+                          <DropdownMenuCheckboxItem
+                            key={`car:ded:${l.id}`}
+                            checked={shown(`car:ded:${l.id}`)}
+                            onSelect={(e) => e.preventDefault()}
+                            onCheckedChange={(v) => toggleShown(`car:ded:${l.id}`, !!v)}
+                          >
+                            {t("invoices.carriedPrefix")} {l.name}
+                          </DropdownMenuCheckboxItem>
+                        ))}
+                        {sameModeLists.length > 0 && (
+                          <DropdownMenuCheckboxItem
+                            checked={shown("carried")}
+                            onSelect={(e) => e.preventDefault()}
+                            onCheckedChange={(v) => toggleShown("carried", !!v)}
+                          >
+                            {t("invoices.carriedColumn")}
+                          </DropdownMenuCheckboxItem>
+                        )}
+                        {debtModeLists.length > 0 && (
+                          <DropdownMenuCheckboxItem
+                            checked={shown("debtTotal")}
+                            onSelect={(e) => e.preventDefault()}
+                            onCheckedChange={(v) => toggleShown("debtTotal", !!v)}
+                          >
+                            {t("invoices.debtTotalColumn")}
+                          </DropdownMenuCheckboxItem>
+                        )}
+                        <DropdownMenuCheckboxItem
+                          checked={shown("debtMoved")}
+                          onSelect={(e) => e.preventDefault()}
+                          onCheckedChange={(v) => toggleShown("debtMoved", !!v)}
+                        >
+                          {t("invoices.debtMovedColumn")}
+                        </DropdownMenuCheckboxItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuLabel className="text-xs">
                           {t("invoices.columnsComputedGroup")}
@@ -2053,6 +2408,17 @@ export function MonthlySummaryView({
                       <Download className="h-3.5 w-3.5" />
                       {t("invoices.exportButton")}
                     </Button>
+                    {canEdit && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setPublishOpen(true)}
+                        className="gap-1.5"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        {t("invoices.publishReportButton")}
+                      </Button>
+                    )}
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-2">
@@ -2188,6 +2554,16 @@ export function MonthlySummaryView({
           );
         })()
       )}
+
+      <PublishReportDialog
+        open={publishOpen}
+        onOpenChange={setPublishOpen}
+        columns={tableColumns.map((c) => ({ key: c.key, label: c.label }))}
+        riderCount={visibleRows.length}
+        periodLabel={monthLabel(Number(month), Number(year), lang)}
+        t={t}
+        onPublish={handlePublish}
+      />
 
       <AddColumnDialog
         open={addColumnOpen}

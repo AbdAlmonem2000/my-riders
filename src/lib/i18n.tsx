@@ -136,6 +136,40 @@ const dict = {
   "invoices.statsNetTotal": { ar: "إجمالي الرواتب بعد الخصومات", en: "Net salaries total" },
   "invoices.statsCollected": { ar: "اتحصّل", en: "Collected" },
   "invoices.statsCarried": { ar: "اترحّل", en: "Carried over" },
+  "invoices.carriedPrefix": { ar: "مرحّل", en: "Carried:" },
+  "invoices.carriedColumn": { ar: "إجمالي المرحّل", en: "Total carried over" },
+  "invoices.publishReportButton": { ar: "نشر كتقرير شهري", en: "Publish as monthly report" },
+  "invoices.publishReportTitle": {
+    ar: "نشر الرواتب كتقرير شهري",
+    en: "Publish salaries as the monthly report",
+  },
+  "invoices.publishReportDesc": {
+    ar: "اختار الأعمدة اللي تظهر للمناديب في التقرير الشهري — زي ما بترفع شيت إكسل بالظبط.",
+    en: "Pick the columns riders see in the monthly report — the same as uploading an Excel sheet.",
+  },
+  "invoices.publishReportColumns": { ar: "الأعمدة", en: "Columns" },
+  "invoices.publishReportColumnsHint": {
+    ar: "دي الأعمدة الظاهرة في الجدول. عشان تضيف عمود تاني، اظهره من «إظهار الأعمدة» الأول.",
+    en: "These are the table's shown columns. To add another, show it from the columns menu first.",
+  },
+  "invoices.publishSelectAll": { ar: "الكل", en: "All" },
+  "invoices.publishSelectNone": { ar: "ولا حاجة", en: "None" },
+  "invoices.publishReportRiders": {
+    ar: "المناديب اللي هيتنشروا (حسب البحث والفلاتر الحالية):",
+    en: "Riders to publish (per the current search and filters):",
+  },
+  "invoices.publishReportDone": { ar: "اتنشر التقرير الشهري", en: "Monthly report published" },
+  "invoices.publishReportFailed": {
+    ar: "فشل نشر التقرير الشهري",
+    en: "Couldn't publish the monthly report",
+  },
+  "admin.monthlyFromSalaries": {
+    ar: "أو انشر التقرير من صفحة الرواتب واختار الأعمدة اللي تظهر — من غير إكسل.",
+    en: "Or publish the report from the Salaries page, picking the columns to show — no Excel needed.",
+  },
+  "admin.monthlyFromSalariesButton": { ar: "من صفحة الرواتب", en: "From the Salaries page" },
+  "invoices.debtTotalColumn": { ar: "إجمالي المديونيات", en: "Total debts" },
+  "invoices.debtMovedColumn": { ar: "مرحّل المديونيات", en: "Moved to debts" },
   "invoices.statsCarriedTotal": {
     ar: "إجمالي المرحّل (رواتب بالسالب)",
     en: "Carried over (negative salaries)",
