@@ -1176,10 +1176,30 @@ export function MonthlySummaryView({
         debtModeLists.reduce((s, l) => s + (r.deductions[l.id]?.remainingBefore ?? 0), 0),
       );
     if (ref === "debtMoved") return rowDebtMoved(r);
+    // Everything still owed after this month: what stays on its own list
+    // plus what moved to the debts.
+    // A list that moves its leftover to the debts but is on "Totals only"
+    // with nothing decided for the rider yet moved nothing: what's owed on
+    // it is still on the list itself, so it's counted here too.
+    if (ref === "owedTotal")
+      return round2(
+        rowCarriedOf(r, "carried") +
+          rowDebtMoved(r) +
+          debtModeLists.reduce(
+            (s, l) =>
+              s +
+              (isPreviewList(l) && r.deductions[l.id]?.amount === null ? listLeftover(r, l.id) : 0),
+            0,
+          ),
+      );
     return 0;
   };
   const isCarriedRef = (ref: string) =>
-    ref.startsWith("car:") || ref === "carried" || ref === "debtTotal" || ref === "debtMoved";
+    ref.startsWith("car:") ||
+    ref === "carried" ||
+    ref === "debtTotal" ||
+    ref === "debtMoved" ||
+    ref === "owedTotal";
 
   // One part of a computed column, by name (see SalaryViewSettings).
   const partValue = (r: SalaryRow, ref: string): number => {
@@ -1508,6 +1528,7 @@ export function MonthlySummaryView({
     push("carried", t("invoices.carriedColumn"), 1);
     push("debtTotal", t("invoices.debtTotalColumn"), 1);
     push("debtMoved", t("invoices.debtMovedColumn"), 1);
+    push("owedTotal", t("invoices.owedTotalColumn"), 1);
     for (const c of data?.availableColumns ?? [])
       push(`ex:${c.invoiceName}::${c.columnName}`, `${c.invoiceName} — ${c.columnName}`, 1);
     return out;
@@ -1531,6 +1552,7 @@ export function MonthlySummaryView({
         "carried",
         "debtTotal",
         "debtMoved",
+        "owedTotal",
         ...computed.filter((c) => c.id !== col.id).map((c) => `cmp:${c.id}`),
       ];
       return { computed, hidden: [...new Set(hidden)] };
@@ -1863,6 +1885,7 @@ export function MonthlySummaryView({
     if (debtModeLists.length > 0)
       slots.push(carriedSlot("debtTotal", t("invoices.debtTotalColumn")));
     slots.push(carriedSlot("debtMoved", t("invoices.debtMovedColumn")));
+    slots.push(carriedSlot("owedTotal", t("invoices.owedTotalColumn")));
 
     const computedCol = (c: ComputedColumn): TableColumn => ({
       key: `cmp:${c.id}`,
@@ -2331,6 +2354,13 @@ export function MonthlySummaryView({
                           onCheckedChange={(v) => toggleShown("debtMoved", !!v)}
                         >
                           {t("invoices.debtMovedColumn")}
+                        </DropdownMenuCheckboxItem>
+                        <DropdownMenuCheckboxItem
+                          checked={shown("owedTotal")}
+                          onSelect={(e) => e.preventDefault()}
+                          onCheckedChange={(v) => toggleShown("owedTotal", !!v)}
+                        >
+                          {t("invoices.owedTotalColumn")}
                         </DropdownMenuCheckboxItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuLabel className="text-xs">

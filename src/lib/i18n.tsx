@@ -170,6 +170,10 @@ const dict = {
   "admin.monthlyFromSalariesButton": { ar: "من صفحة الرواتب", en: "From the Salaries page" },
   "invoices.debtTotalColumn": { ar: "إجمالي المديونيات", en: "Total debts" },
   "invoices.debtMovedColumn": { ar: "مرحّل المديونيات", en: "Moved to debts" },
+  "invoices.owedTotalColumn": {
+    ar: "إجمالي المتبقي على المندوب",
+    en: "Total still owed",
+  },
   "invoices.statsCarriedTotal": {
     ar: "إجمالي المرحّل (رواتب بالسالب)",
     en: "Carried over (negative salaries)",
