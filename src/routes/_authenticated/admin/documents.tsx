@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useDocumentViewer } from "@/components/document-viewer";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -1665,13 +1666,11 @@ function AdminDocuments() {
     }
   };
 
-  const handleView = async (riderId: string, docType: string) => {
-    try {
-      const { url } = await downloadUrlFn({ data: { riderId, docType, preview: true } });
-      window.open(url, "_blank");
-    } catch (err) {
-      toast.error(errText(err, t("documents.toastDownloadFailed")));
-    }
+  const { openViewer, viewer } = useDocumentViewer();
+  const handleView = (riderId: string, docType: string) => {
+    openViewer({
+      load: () => downloadUrlFn({ data: { riderId, docType, preview: true } }),
+    });
   };
 
   const handleDownload = async (riderId: string, docType: string) => {
@@ -1685,6 +1684,7 @@ function AdminDocuments() {
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-2 space-y-6 duration-500">
+      {viewer}
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
           <div>

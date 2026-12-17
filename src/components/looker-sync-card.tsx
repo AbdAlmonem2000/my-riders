@@ -22,6 +22,9 @@ import { DateInputDMY } from "@/components/date-input-dmy";
 import { formatDate, formatDateTime } from "@/lib/date-format";
 import { errText } from "@/lib/error-text";
 import { useLanguage } from "@/lib/i18n";
+import { LookerGoogleLogin } from "@/components/looker-google-login";
+import { LookerRunningPull, LookerStoppedPull } from "@/components/looker-sync-progress";
+import { isProgress, missingDays, type SyncProgress } from "@/lib/looker-progress";
 
 type Status = "pending" | "running" | "done" | "failed";
 
@@ -34,10 +37,14 @@ interface Agent {
 interface SyncRequest {
   id: string;
   report_date: string | null;
+  // Set for a period: every day from report_date to report_date_to.
+  report_date_to: string | null;
   status: Status;
   message: string | null;
   created_at: string;
   finished_at: string | null;
+  // How far the PC got (see looker-sync-progress.tsx); null on older rows.
+  progress?: unknown;
 }
 
 // The two tables aren't in the generated Supabase types yet.
@@ -65,6 +72,15 @@ function yesterdayIso() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_RANGE_DAYS = 31;
+// Days from `from` to `to`, both included; 0 when the range isn't valid.
+function rangeDays(from: string, to: string) {
+  if (!ISO_RE.test(from) || !ISO_RE.test(to)) return 0;
+  const days = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
+  return days >= 1 ? days : 0;
+}
+
 const STATUS_VARIANT: Record<Status, "secondary" | "default" | "destructive" | "outline"> = {
   pending: "outline",
   running: "secondary",
@@ -79,6 +95,9 @@ export function LookerSyncCard() {
   const { t } = useLanguage();
   const queryClient = useQueryClient();
   const [day, setDay] = useState(yesterdayIso);
+  const [dayTo, setDayTo] = useState(yesterdayIso);
+  const days = rangeDays(day, dayTo);
+  const rangeOk = days >= 1 && days <= MAX_RANGE_DAYS && dayTo <= yesterdayIso();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -105,11 +124,17 @@ export function LookerSyncCard() {
     queryKey: ["looker-sync-requests"],
     enabled: !!agent,
     queryFn: async () => {
-      const { data, error } = await db
-        .from("looker_sync_requests")
-        .select("id, report_date, status, message, created_at, finished_at")
-        .order("created_at", { ascending: false })
-        .limit(30);
+      const load = (cols: string) =>
+        db
+          .from("looker_sync_requests")
+          .select(cols)
+          .order("created_at", { ascending: false })
+          .limit(30);
+      const base = "id, report_date, status, message, created_at, finished_at";
+      let { data, error } = await load(`${base}, report_date_to, progress`);
+      // Before the period / progress migrations run those columns don't exist.
+      if (error?.code === "42703") ({ data, error } = await load(`${base}, report_date_to`));
+      if (error?.code === "42703") ({ data, error } = await load(base));
       if (error) throw error;
       return (data ?? []) as SyncRequest[];
     },
@@ -143,18 +168,54 @@ export function LookerSyncCard() {
 
   if (!agent) return null;
 
-  const online = Date.now() - new Date(agent.last_seen_at).getTime() < ONLINE_MS;
+  const requestLabel = (r: SyncRequest) =>
+    !r.report_date
+      ? t("looker.missingDays")
+      : r.report_date_to && r.report_date_to !== r.report_date
+        ? `${formatDate(r.report_date)} – ${formatDate(r.report_date_to)}`
+        : formatDate(r.report_date);
+  const progressOf = (r: SyncRequest): SyncProgress | null =>
+    isProgress(r.progress) ? r.progress : null;
+  // The newest finished pull, when it stopped before all its days were in.
+  const latestDone = requests.find((r) => r.status === "done" || r.status === "failed");
+  const stopped =
+    busy.length === 0 && latestDone?.status === "failed" && progressOf(latestDone)
+      ? { request: latestDone, progress: progressOf(latestDone)! }
+      : null;
+  const continuePull = (from: string, to: string) => {
+    // "Pull the missing days" picks up whatever is still missing by itself.
+    if (!stopped?.request.report_date) {
+      void send(null);
+      return;
+    }
+    setDay(from);
+    setDayTo(to);
+    setConfirmOpen(true);
+  };
 
-  const send = async (reportDate: string | null) => {
-    if (busy.some((r) => r.report_date === reportDate)) {
+  const online = Date.now() - new Date(agent.last_seen_at).getTime() < ONLINE_MS;
+  // The newest finished pull failed because Google wants a sign-in.
+  const lastFinished = requests.find((r) => r.status === "done" || r.status === "failed");
+  const googleSignInFailedAt =
+    lastFinished?.status === "failed" &&
+    /جوجل/.test(lastFinished.message ?? "") &&
+    /تسجيل دخول/.test(lastFinished.message ?? "")
+      ? (lastFinished.finished_at ?? lastFinished.created_at)
+      : null;
+
+  const send = async (reportDate: string | null, reportDateTo: string | null = null) => {
+    const to = reportDateTo && reportDateTo !== reportDate ? reportDateTo : null;
+    if (busy.some((r) => r.report_date === reportDate && (r.report_date_to ?? null) === to)) {
       toast.info(t("looker.alreadyQueued"));
       return;
     }
     setSending(true);
     try {
-      const { error } = await db
-        .from("looker_sync_requests")
-        .insert({ company_id: agent.company_id, report_date: reportDate });
+      const { error } = await db.from("looker_sync_requests").insert({
+        company_id: agent.company_id,
+        report_date: reportDate,
+        ...(to ? { report_date_to: to } : {}),
+      });
       if (error) throw error;
       toast.success(t("looker.requested"));
       await queryClient.invalidateQueries({ queryKey: ["looker-sync-requests"] });
@@ -236,22 +297,62 @@ export function LookerSyncCard() {
           </div>
           <div className="space-y-2 rounded-lg border p-3">
             <Label>{t("looker.dayLabel")}</Label>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="min-w-[12rem] flex-1">
-                <DateInputDMY value={day} onChange={setDay} />
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="space-y-1">
+                <span className="text-xs text-muted-foreground">{t("looker.fromLabel")}</span>
+                <DateInputDMY
+                  value={day}
+                  onChange={(v) => {
+                    setDay(v);
+                    // Moving the start past the end makes it a one-day pull.
+                    if (ISO_RE.test(v) && (!ISO_RE.test(dayTo) || v > dayTo)) setDayTo(v);
+                  }}
+                />
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={sending || !/^\d{4}-\d{2}-\d{2}$/.test(day)}
-                onClick={() => setConfirmOpen(true)}
-              >
-                <RefreshCw className="ms-2 h-4 w-4" />
-                {t("looker.pullDay")}
-              </Button>
+              <div className="space-y-1">
+                <span className="text-xs text-muted-foreground">{t("looker.toLabel")}</span>
+                <DateInputDMY value={dayTo} onChange={setDayTo} />
+              </div>
             </div>
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={sending || !rangeOk}
+              onClick={() => setConfirmOpen(true)}
+            >
+              <RefreshCw className="ms-2 h-4 w-4" />
+              {days > 1 ? t("looker.pullRange") : t("looker.pullDay")}
+            </Button>
+            <p className={"text-xs " + (rangeOk ? "text-muted-foreground" : "text-destructive")}>
+              {rangeOk ? t("looker.rangeHint") : t("looker.rangeInvalid")}
+            </p>
           </div>
         </div>
+
+        {[...busy].reverse().map((r) => (
+          <LookerRunningPull
+            key={r.id}
+            label={requestLabel(r)}
+            status={r.status as "pending" | "running"}
+            progress={progressOf(r)}
+            online={online}
+          />
+        ))}
+
+        {stopped && (
+          <LookerStoppedPull
+            progress={stopped.progress}
+            onContinue={continuePull}
+            disabled={sending}
+          />
+        )}
+
+        <LookerGoogleLogin
+          companyId={agent.company_id}
+          online={online}
+          failedAt={googleSignInFailedAt}
+        />
 
         {requests.length > 0 && (
           <div className="rounded-lg border">
@@ -333,9 +434,24 @@ export function LookerSyncCard() {
                           aria-label={t("looker.selectRequest")}
                         />
                       )}
-                      <span className="font-medium">
-                        {r.report_date ? formatDate(r.report_date) : t("looker.missingDays")}
-                      </span>
+                      <span className="font-medium">{requestLabel(r)}</span>
+                      {(() => {
+                        const p = progressOf(r);
+                        if (!p || p.total < 2) return null;
+                        const missing = r.status === "running" ? 0 : missingDays(p).length;
+                        return (
+                          <span
+                            className={
+                              "text-xs tabular-nums " +
+                              (missing ? "text-destructive" : "text-muted-foreground")
+                            }
+                          >
+                            {t("lookerProgress.daysShort")
+                              .replace("{done}", String(p.done.length))
+                              .replace("{total}", String(p.total))}
+                          </span>
+                        );
+                      })()}
                       <span className="text-xs text-muted-foreground">
                         {formatDateTime(r.created_at)}
                       </span>
@@ -392,14 +508,21 @@ export function LookerSyncCard() {
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("looker.confirmTitle")}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {days > 1 ? t("looker.confirmRangeTitle") : t("looker.confirmTitle")}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {t("looker.confirmDesc").replace("{date}", formatDate(day))}
+              {days > 1
+                ? t("looker.confirmRangeDesc")
+                    .replace("{from}", formatDate(day))
+                    .replace("{to}", formatDate(dayTo))
+                    .replace("{count}", String(days))
+                : t("looker.confirmDesc").replace("{date}", formatDate(day))}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("admin.cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void send(day)}>
+            <AlertDialogAction onClick={() => void send(day, dayTo)}>
               {t("looker.confirmButton")}
             </AlertDialogAction>
           </AlertDialogFooter>

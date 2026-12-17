@@ -6,7 +6,7 @@ type PdfJs = typeof import("pdfjs-dist");
 
 let pdfjsPromise: Promise<PdfJs> | null = null;
 
-function loadPdfJs(): Promise<PdfJs> {
+export function loadPdfJs(): Promise<PdfJs> {
   // Browser-only — the constant check keeps pdf.js out of the server bundle.
   if (import.meta.env.SSR) return Promise.reject(new Error("pdf thumbnails are browser-only"));
   pdfjsPromise ??= Promise.all([

@@ -8,7 +8,45 @@ export type RiderReportRow = {
   report_id: string;
   data: unknown;
   columns: unknown;
+  // Set on a day report's row that carries a month-to-date sheet (see
+  // dropStaleMonthSnapshots below).
+  monthSnapshot?: MonthSnapshot;
 };
+
+type MonthSnapshot = { month: string; dayOrder: number; columns: string[] };
+
+// ---------------------------------------------------------------------------
+// Month-to-date sheets.
+//
+// Some sheets merged into a day report aren't that day's numbers at all but
+// the month so far (e.g. Looker's "Delivery Quality Segmentation": first
+// column "Month", one row per rider with the month's running totals). Every
+// day of the month carries a copy, so adding the days up counted the same
+// month again and again (36 verifications became 36 × the number of days).
+// Such a sheet is recognised by its first header being "Month"; across a
+// period only the latest day's copy of its columns is kept per rider and
+// month, so a period that spans several months still adds the months up.
+function isMonthSheet(headers: string[]): boolean {
+  return (headers[0] ?? "").trim().toLowerCase() === "month";
+}
+
+function dropStaleMonthSnapshots(rows: RiderReportRow[]): RiderReportRow[] {
+  const latest = new Map<string, number>(); // rider|month -> latest dayOrder
+  for (const r of rows) {
+    if (!r.monthSnapshot) continue;
+    const key = `${r.rider_id}|${r.monthSnapshot.month}`;
+    if ((latest.get(key) ?? -1) < r.monthSnapshot.dayOrder)
+      latest.set(key, r.monthSnapshot.dayOrder);
+  }
+  if (latest.size === 0) return rows;
+  return rows.map((r) => {
+    const s = r.monthSnapshot;
+    if (!s || latest.get(`${r.rider_id}|${s.month}`) === s.dayOrder) return r;
+    const data = { ...((r.data ?? {}) as Record<string, unknown>) };
+    for (const c of s.columns) delete data[c];
+    return { ...r, data };
+  });
+}
 
 // Shared by the daily and monthly overview pages. Cached per report_id, not
 // per date-range/selection — a range used to be one queryKey (the whole
@@ -96,31 +134,77 @@ function flushQueue() {
   }
 }
 
-async function fetchColumnOrders(reportIds: string[]): Promise<Map<string, string[]>> {
+async function fetchColumnOrders(reportIds: string[]): Promise<{
+  orders: Map<string, string[]>;
+  monthColumns: Map<string, string[]>;
+}> {
   const { data, error } = await supabase
     .from("report_sheets")
     .select("report_id, headers, created_at")
     .in("report_id", reportIds)
     .order("created_at", { ascending: true });
-  // Not being able to read sheets just means falling back to stored columns.
-  if (error) return new Map();
   const orders = new Map<string, string[]>();
+  const monthColumns = new Map<string, string[]>();
+  // Not being able to read sheets just means falling back to stored columns.
+  if (error) return { orders, monthColumns };
   for (const s of data ?? []) {
+    const headers = Array.isArray(s.headers) ? (s.headers as unknown[]).map(String) : [];
     const order = orders.get(s.report_id) ?? [];
     const seen = new Set(order);
-    for (const h of Array.isArray(s.headers) ? (s.headers as unknown[]).map(String) : []) {
+    for (const h of headers) {
       if (!seen.has(h)) {
         seen.add(h);
         order.push(h);
       }
     }
     orders.set(s.report_id, order);
+    if (isMonthSheet(headers)) {
+      const cols = monthColumns.get(s.report_id) ?? [];
+      monthColumns.set(s.report_id, [...new Set([...cols, ...headers])]);
+    }
   }
-  return orders;
+  // A column that a day sheet of the same report also has is that day's own
+  // number: never drop it. The "Month" column stays first, so a row can be
+  // told to carry the month sheet by having it.
+  for (const s of data ?? []) {
+    const headers = Array.isArray(s.headers) ? (s.headers as unknown[]).map(String) : [];
+    const cols = monthColumns.get(s.report_id);
+    if (!cols || isMonthSheet(headers)) continue;
+    const daily = new Set(headers);
+    monthColumns.set(
+      s.report_id,
+      cols.filter((c, i) => i === 0 || !daily.has(c)),
+    );
+  }
+  return { orders, monthColumns };
+}
+
+// Day reports only: a month report has one copy of the month, nothing to drop.
+async function fetchMonthSnapshots(
+  monthColumns: Map<string, string[]>,
+): Promise<Map<string, MonthSnapshot>> {
+  const out = new Map<string, MonthSnapshot>();
+  const ids = [...monthColumns.keys()];
+  if (ids.length === 0) return out;
+  const { data, error } = await supabase
+    .from("reports")
+    .select("id, year, month, day")
+    .in("id", ids);
+  if (error) return out;
+  for (const r of data ?? []) {
+    if (r.day == null) continue;
+    out.set(r.id, {
+      month: `${r.year}-${r.month}`,
+      dayOrder: r.year * 10000 + r.month * 100 + r.day,
+      columns: monthColumns.get(r.id) ?? [],
+    });
+  }
+  return out;
 }
 
 async function fetchReportsRows(reportIds: string[]): Promise<Map<string, RiderReportRow[]>> {
-  const orders = await fetchColumnOrders(reportIds);
+  const { orders, monthColumns } = await fetchColumnOrders(reportIds);
+  const snapshots = await fetchMonthSnapshots(monthColumns);
   const withSheets = reportIds.filter((id) => (orders.get(id)?.length ?? 0) > 0);
   const withoutSheets = reportIds.filter((id) => !withSheets.includes(id));
 
@@ -155,7 +239,13 @@ async function fetchReportsRows(reportIds: string[]): Promise<Map<string, RiderR
     const columns = order.filter(has);
     const listed = new Set(columns);
     for (const k of Object.keys(data)) if (!listed.has(k)) columns.push(k);
-    byId.get(r.report_id)!.push({ ...r, columns });
+    // Only a rider the month sheet actually listed that day: one missing
+    // from it must not count as that month's latest copy.
+    const snap = snapshots.get(r.report_id);
+    const monthSnapshot = snap && has(snap.columns[0]) ? snap : undefined;
+    byId
+      .get(r.report_id)!
+      .push(monthSnapshot ? { ...r, columns, monthSnapshot } : { ...r, columns });
   }
   for (const r of fullRows) byId.get(r.report_id)!.push(r);
   return byId;
@@ -208,7 +298,7 @@ export function useRiderReportsRows(currentReportIds: string[], previousReportId
   const currentRowsQuery = useMemo(() => {
     const qs = currentReportIds.map((id) => rowsQueryByReportId.get(id));
     return {
-      data: qs.flatMap((q) => q?.data ?? []),
+      data: dropStaleMonthSnapshots(qs.flatMap((q) => q?.data ?? [])),
       isLoading: qs.some((q) => q?.isLoading),
     };
   }, [currentReportIds, rowsQueryByReportId]);
@@ -216,7 +306,7 @@ export function useRiderReportsRows(currentReportIds: string[], previousReportId
   const previousRowsQuery = useMemo(() => {
     const qs = previousReportIds.map((id) => rowsQueryByReportId.get(id));
     return {
-      data: qs.flatMap((q) => q?.data ?? []),
+      data: dropStaleMonthSnapshots(qs.flatMap((q) => q?.data ?? [])),
       // isPending, not isLoading: a query still waiting for the current
       // period isn't fetching yet, but its data isn't there either.
       isLoading: qs.some((q) => q?.isPending),

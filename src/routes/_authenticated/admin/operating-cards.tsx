@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useDocumentViewer } from "@/components/document-viewer";
 import { RiderQuickViewDialog, prefetchRiderQuickView } from "@/components/rider-quick-view-dialog";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1036,13 +1037,11 @@ function AdminOperatingCards() {
   const canExport = adminCheck.data ? adminCheck.data.operatingCardsExportAccess : true;
   const canDeleteCard = canWrite && (adminCheck.data?.operatingCardsDeleteAccess ?? true);
 
-  const handleView = async (riderId: string, docType: string) => {
-    try {
-      const { url } = await downloadUrlFn({ data: { riderId, docType, preview: true } });
-      window.open(url, "_blank");
-    } catch (err) {
-      toast.error(errText(err, t("documents.toastDownloadFailed")));
-    }
+  const { openViewer, viewer } = useDocumentViewer();
+  const handleView = (riderId: string, docType: string) => {
+    openViewer({
+      load: () => downloadUrlFn({ data: { riderId, docType, preview: true } }),
+    });
   };
 
   const handleDownload = async (riderId: string, docType: string) => {
@@ -1546,6 +1545,7 @@ function AdminOperatingCards() {
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-2 space-y-5 duration-500">
+      {viewer}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold">{t("operatingCards.pageTitle")}</h2>

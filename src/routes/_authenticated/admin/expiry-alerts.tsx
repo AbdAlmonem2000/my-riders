@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useDocumentViewer } from "@/components/document-viewer";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
@@ -426,13 +427,11 @@ function AdminExpiryAlerts() {
 
   const isLoading = ridersQuery.isLoading || docsQuery.isLoading;
 
-  const handleView = async (riderId: string, docType: string) => {
-    try {
-      const { url } = await downloadUrlFn({ data: { riderId, docType, preview: true } });
-      window.open(url, "_blank");
-    } catch (err) {
-      toast.error(errText(err, t("documents.toastDownloadFailed")));
-    }
+  const { openViewer, viewer } = useDocumentViewer();
+  const handleView = (riderId: string, docType: string) => {
+    openViewer({
+      load: () => downloadUrlFn({ data: { riderId, docType, preview: true } }),
+    });
   };
 
   const handleDownload = async (riderId: string, docType: string) => {
@@ -598,6 +597,7 @@ function AdminExpiryAlerts() {
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-2 space-y-5 duration-500">
+      {viewer}
       <div>
         <h2 className="text-2xl font-bold">{t("expiryAlerts.pageTitle")}</h2>
         <p className="text-sm text-muted-foreground">{t("expiryAlerts.pageDesc")}</p>

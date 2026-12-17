@@ -717,5 +717,6 @@ export const getRiderDocumentDownloadUrl = createServerFn({ method: "POST" })
         data.preview ? undefined : { download: doc.file_name ?? undefined },
       );
     if (error || !signed) throw new Error(error?.message ?? "تعذر تجهيز رابط الملف");
-    return { url: signed.signedUrl };
+    // The in-app viewer picks how to show the file from its name.
+    return { url: signed.signedUrl, fileName: doc.file_name ?? doc.storage_path };
   });
