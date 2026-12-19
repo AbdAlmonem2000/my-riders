@@ -8,6 +8,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { TranslationKey } from "@/lib/i18n";
+import { ClearOneButton } from "@/components/clear-filters-button";
 
 export type SortField = "none" | "name" | "iqama" | "id";
 export type SortDir = "asc" | "desc";
@@ -82,6 +83,7 @@ export function SortPicker({
           <ArrowDownWideNarrow className="h-4 w-4" />
         )}
       </Button>
+      <ClearOneButton show={value.field !== "none"} onClear={() => onChange(DEFAULT_SORT)} />
     </div>
   );
 }

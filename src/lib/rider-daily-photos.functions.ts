@@ -68,7 +68,7 @@ export const uploadRiderDailyPhotos = createServerFn({ method: "POST" })
     if (urlByRider.size === 0) {
       throw new Error(
         invalidUrl > 0 && unmatched === 0
-          ? "لم يتم العثور على روابط صور صحيحة (لازم تبدأ بـ http)"
+          ? "لم يتم العثور على روابط صور صحيحة (يجب أن تبدأ بـ http)"
           : "لم يتم مطابقة أي مندوب من شيت الصور برقم الإقامة أو الـ ID",
       );
     }

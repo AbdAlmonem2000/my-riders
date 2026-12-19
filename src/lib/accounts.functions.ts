@@ -239,12 +239,15 @@ export const updateCompanyExpiryNotifyDays = createServerFn({ method: "POST" })
 const UnifiedNumberSchema = z
   .string()
   .trim()
-  .refine((v) => v === "" || /^7\d{9}$/.test(v), "الرقم الموحد لازم يكون 10 أرقام ويبدأ بـ 7")
+  .refine((v) => v === "" || /^7\d{9}$/.test(v), "يجب أن يتكون الرقم الموحد من 10 أرقام ويبدأ بـ 7")
   .nullable();
 const CommercialRegistrationSchema = z
   .string()
   .trim()
-  .refine((v) => v === "" || /^1\d{9}$/.test(v), "رقم السجل التجاري لازم يكون 10 أرقام ويبدأ بـ 1")
+  .refine(
+    (v) => v === "" || /^1\d{9}$/.test(v),
+    "يجب أن يتكون رقم السجل التجاري من 10 أرقام ويبدأ بـ 1",
+  )
   .nullable();
 
 export const updateCompanyRegistration = createServerFn({ method: "POST" })

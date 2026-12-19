@@ -33,6 +33,7 @@ import { Route as AuthenticatedAdminOverviewMonthlyRouteImport } from './routes/
 import { Route as AuthenticatedAdminOverviewInsightsRouteImport } from './routes/_authenticated/admin/overview-insights'
 import { Route as AuthenticatedAdminOperatingCardsRouteImport } from './routes/_authenticated/admin/operating-cards'
 import { Route as AuthenticatedAdminNotificationsRouteImport } from './routes/_authenticated/admin/notifications'
+import { Route as AuthenticatedAdminLiveRouteImport } from './routes/_authenticated/admin/live'
 import { Route as AuthenticatedAdminLettersRouteImport } from './routes/_authenticated/admin/letters'
 import { Route as AuthenticatedAdminInvoicesRouteImport } from './routes/_authenticated/admin/invoices'
 import { Route as AuthenticatedAdminExpiryAlertsRouteImport } from './routes/_authenticated/admin/expiry-alerts'
@@ -40,6 +41,7 @@ import { Route as AuthenticatedAdminDocumentsRouteImport } from './routes/_authe
 import { Route as AuthenticatedAdminDeductionsReportRouteImport } from './routes/_authenticated/admin/deductions-report'
 import { Route as AuthenticatedAdminDeductionsRouteImport } from './routes/_authenticated/admin/deductions'
 import { Route as AuthenticatedAdminCompanyProfileRouteImport } from './routes/_authenticated/admin/company-profile'
+import { Route as AuthenticatedAdminActivityRouteImport } from './routes/_authenticated/admin/activity'
 import { Route as AuthenticatedAdminAccountRouteImport } from './routes/_authenticated/admin/account'
 
 const ResetPasswordRoute = ResetPasswordRouteImport.update({
@@ -176,6 +178,11 @@ const AuthenticatedAdminNotificationsRoute =
     path: '/notifications',
     getParentRoute: () => AuthenticatedAdminRouteRoute,
   } as any)
+const AuthenticatedAdminLiveRoute = AuthenticatedAdminLiveRouteImport.update({
+  id: '/live',
+  path: '/live',
+  getParentRoute: () => AuthenticatedAdminRouteRoute,
+} as any)
 const AuthenticatedAdminLettersRoute =
   AuthenticatedAdminLettersRouteImport.update({
     id: '/letters',
@@ -218,6 +225,12 @@ const AuthenticatedAdminCompanyProfileRoute =
     path: '/company-profile',
     getParentRoute: () => AuthenticatedAdminRouteRoute,
   } as any)
+const AuthenticatedAdminActivityRoute =
+  AuthenticatedAdminActivityRouteImport.update({
+    id: '/activity',
+    path: '/activity',
+    getParentRoute: () => AuthenticatedAdminRouteRoute,
+  } as any)
 const AuthenticatedAdminAccountRoute =
   AuthenticatedAdminAccountRouteImport.update({
     id: '/account',
@@ -234,6 +247,7 @@ export interface FileRoutesByFullPath {
   '/super-admin': typeof AuthenticatedSuperAdminRouteRouteWithChildren
   '/rider/$iqama': typeof RiderIqamaRoute
   '/admin/account': typeof AuthenticatedAdminAccountRoute
+  '/admin/activity': typeof AuthenticatedAdminActivityRoute
   '/admin/company-profile': typeof AuthenticatedAdminCompanyProfileRoute
   '/admin/deductions': typeof AuthenticatedAdminDeductionsRoute
   '/admin/deductions-report': typeof AuthenticatedAdminDeductionsReportRoute
@@ -241,6 +255,7 @@ export interface FileRoutesByFullPath {
   '/admin/expiry-alerts': typeof AuthenticatedAdminExpiryAlertsRoute
   '/admin/invoices': typeof AuthenticatedAdminInvoicesRoute
   '/admin/letters': typeof AuthenticatedAdminLettersRoute
+  '/admin/live': typeof AuthenticatedAdminLiveRoute
   '/admin/notifications': typeof AuthenticatedAdminNotificationsRoute
   '/admin/operating-cards': typeof AuthenticatedAdminOperatingCardsRoute
   '/admin/overview-insights': typeof AuthenticatedAdminOverviewInsightsRoute
@@ -265,6 +280,7 @@ export interface FileRoutesByTo {
   '/reset-password': typeof ResetPasswordRoute
   '/rider/$iqama': typeof RiderIqamaRoute
   '/admin/account': typeof AuthenticatedAdminAccountRoute
+  '/admin/activity': typeof AuthenticatedAdminActivityRoute
   '/admin/company-profile': typeof AuthenticatedAdminCompanyProfileRoute
   '/admin/deductions': typeof AuthenticatedAdminDeductionsRoute
   '/admin/deductions-report': typeof AuthenticatedAdminDeductionsReportRoute
@@ -272,6 +288,7 @@ export interface FileRoutesByTo {
   '/admin/expiry-alerts': typeof AuthenticatedAdminExpiryAlertsRoute
   '/admin/invoices': typeof AuthenticatedAdminInvoicesRoute
   '/admin/letters': typeof AuthenticatedAdminLettersRoute
+  '/admin/live': typeof AuthenticatedAdminLiveRoute
   '/admin/notifications': typeof AuthenticatedAdminNotificationsRoute
   '/admin/operating-cards': typeof AuthenticatedAdminOperatingCardsRoute
   '/admin/overview-insights': typeof AuthenticatedAdminOverviewInsightsRoute
@@ -300,6 +317,7 @@ export interface FileRoutesById {
   '/_authenticated/super-admin': typeof AuthenticatedSuperAdminRouteRouteWithChildren
   '/rider/$iqama': typeof RiderIqamaRoute
   '/_authenticated/admin/account': typeof AuthenticatedAdminAccountRoute
+  '/_authenticated/admin/activity': typeof AuthenticatedAdminActivityRoute
   '/_authenticated/admin/company-profile': typeof AuthenticatedAdminCompanyProfileRoute
   '/_authenticated/admin/deductions': typeof AuthenticatedAdminDeductionsRoute
   '/_authenticated/admin/deductions-report': typeof AuthenticatedAdminDeductionsReportRoute
@@ -307,6 +325,7 @@ export interface FileRoutesById {
   '/_authenticated/admin/expiry-alerts': typeof AuthenticatedAdminExpiryAlertsRoute
   '/_authenticated/admin/invoices': typeof AuthenticatedAdminInvoicesRoute
   '/_authenticated/admin/letters': typeof AuthenticatedAdminLettersRoute
+  '/_authenticated/admin/live': typeof AuthenticatedAdminLiveRoute
   '/_authenticated/admin/notifications': typeof AuthenticatedAdminNotificationsRoute
   '/_authenticated/admin/operating-cards': typeof AuthenticatedAdminOperatingCardsRoute
   '/_authenticated/admin/overview-insights': typeof AuthenticatedAdminOverviewInsightsRoute
@@ -335,6 +354,7 @@ export interface FileRouteTypes {
     | '/super-admin'
     | '/rider/$iqama'
     | '/admin/account'
+    | '/admin/activity'
     | '/admin/company-profile'
     | '/admin/deductions'
     | '/admin/deductions-report'
@@ -342,6 +362,7 @@ export interface FileRouteTypes {
     | '/admin/expiry-alerts'
     | '/admin/invoices'
     | '/admin/letters'
+    | '/admin/live'
     | '/admin/notifications'
     | '/admin/operating-cards'
     | '/admin/overview-insights'
@@ -366,6 +387,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/rider/$iqama'
     | '/admin/account'
+    | '/admin/activity'
     | '/admin/company-profile'
     | '/admin/deductions'
     | '/admin/deductions-report'
@@ -373,6 +395,7 @@ export interface FileRouteTypes {
     | '/admin/expiry-alerts'
     | '/admin/invoices'
     | '/admin/letters'
+    | '/admin/live'
     | '/admin/notifications'
     | '/admin/operating-cards'
     | '/admin/overview-insights'
@@ -400,6 +423,7 @@ export interface FileRouteTypes {
     | '/_authenticated/super-admin'
     | '/rider/$iqama'
     | '/_authenticated/admin/account'
+    | '/_authenticated/admin/activity'
     | '/_authenticated/admin/company-profile'
     | '/_authenticated/admin/deductions'
     | '/_authenticated/admin/deductions-report'
@@ -407,6 +431,7 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/expiry-alerts'
     | '/_authenticated/admin/invoices'
     | '/_authenticated/admin/letters'
+    | '/_authenticated/admin/live'
     | '/_authenticated/admin/notifications'
     | '/_authenticated/admin/operating-cards'
     | '/_authenticated/admin/overview-insights'
@@ -604,6 +629,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminNotificationsRouteImport
       parentRoute: typeof AuthenticatedAdminRouteRoute
     }
+    '/_authenticated/admin/live': {
+      id: '/_authenticated/admin/live'
+      path: '/live'
+      fullPath: '/admin/live'
+      preLoaderRoute: typeof AuthenticatedAdminLiveRouteImport
+      parentRoute: typeof AuthenticatedAdminRouteRoute
+    }
     '/_authenticated/admin/letters': {
       id: '/_authenticated/admin/letters'
       path: '/letters'
@@ -653,6 +685,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminCompanyProfileRouteImport
       parentRoute: typeof AuthenticatedAdminRouteRoute
     }
+    '/_authenticated/admin/activity': {
+      id: '/_authenticated/admin/activity'
+      path: '/activity'
+      fullPath: '/admin/activity'
+      preLoaderRoute: typeof AuthenticatedAdminActivityRouteImport
+      parentRoute: typeof AuthenticatedAdminRouteRoute
+    }
     '/_authenticated/admin/account': {
       id: '/_authenticated/admin/account'
       path: '/account'
@@ -665,6 +704,7 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedAdminRouteRouteChildren {
   AuthenticatedAdminAccountRoute: typeof AuthenticatedAdminAccountRoute
+  AuthenticatedAdminActivityRoute: typeof AuthenticatedAdminActivityRoute
   AuthenticatedAdminCompanyProfileRoute: typeof AuthenticatedAdminCompanyProfileRoute
   AuthenticatedAdminDeductionsRoute: typeof AuthenticatedAdminDeductionsRoute
   AuthenticatedAdminDeductionsReportRoute: typeof AuthenticatedAdminDeductionsReportRoute
@@ -672,6 +712,7 @@ interface AuthenticatedAdminRouteRouteChildren {
   AuthenticatedAdminExpiryAlertsRoute: typeof AuthenticatedAdminExpiryAlertsRoute
   AuthenticatedAdminInvoicesRoute: typeof AuthenticatedAdminInvoicesRoute
   AuthenticatedAdminLettersRoute: typeof AuthenticatedAdminLettersRoute
+  AuthenticatedAdminLiveRoute: typeof AuthenticatedAdminLiveRoute
   AuthenticatedAdminNotificationsRoute: typeof AuthenticatedAdminNotificationsRoute
   AuthenticatedAdminOperatingCardsRoute: typeof AuthenticatedAdminOperatingCardsRoute
   AuthenticatedAdminOverviewInsightsRoute: typeof AuthenticatedAdminOverviewInsightsRoute
@@ -687,6 +728,7 @@ interface AuthenticatedAdminRouteRouteChildren {
 const AuthenticatedAdminRouteRouteChildren: AuthenticatedAdminRouteRouteChildren =
   {
     AuthenticatedAdminAccountRoute: AuthenticatedAdminAccountRoute,
+    AuthenticatedAdminActivityRoute: AuthenticatedAdminActivityRoute,
     AuthenticatedAdminCompanyProfileRoute:
       AuthenticatedAdminCompanyProfileRoute,
     AuthenticatedAdminDeductionsRoute: AuthenticatedAdminDeductionsRoute,
@@ -696,6 +738,7 @@ const AuthenticatedAdminRouteRouteChildren: AuthenticatedAdminRouteRouteChildren
     AuthenticatedAdminExpiryAlertsRoute: AuthenticatedAdminExpiryAlertsRoute,
     AuthenticatedAdminInvoicesRoute: AuthenticatedAdminInvoicesRoute,
     AuthenticatedAdminLettersRoute: AuthenticatedAdminLettersRoute,
+    AuthenticatedAdminLiveRoute: AuthenticatedAdminLiveRoute,
     AuthenticatedAdminNotificationsRoute: AuthenticatedAdminNotificationsRoute,
     AuthenticatedAdminOperatingCardsRoute:
       AuthenticatedAdminOperatingCardsRoute,

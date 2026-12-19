@@ -52,6 +52,8 @@ import { formatDate } from "@/lib/date-format";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
 import { usePushDispatch } from "@/lib/push-client";
 import { fetchAllRows } from "@/lib/supabase-paginate";
+import { ClearOneButton, ResultCount } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 export const Route = createFileRoute("/_authenticated/admin/notifications")({
   component: AdminNotifications,
@@ -212,7 +214,7 @@ function AdminNotifications() {
     queryFn: () => listSentFn(),
   });
 
-  const [sentSearch, setSentSearch] = useState("");
+  const [sentSearch, setSentSearch] = usePersistentState("notifications.sentSearch", "");
   const filteredSent = useMemo(() => {
     const rows = sentQuery.data ?? [];
     const q = sentSearch.trim().toLowerCase();
@@ -387,15 +389,23 @@ function AdminNotifications() {
           )}
           {sentQuery.data && sentQuery.data.length > 0 && (
             <>
-              <div className="relative mb-3">
-                <Search className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={sentSearch}
-                  onChange={(e) => setSentSearch(e.target.value)}
-                  placeholder={t("notifications.sentSearchPlaceholder")}
-                  className="pe-9"
-                />
+              <div className="mb-3 flex items-center gap-1">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={sentSearch}
+                    onChange={(e) => setSentSearch(e.target.value)}
+                    placeholder={t("notifications.sentSearchPlaceholder")}
+                    className="pe-9"
+                  />
+                </div>
+                <ClearOneButton show={sentSearch !== ""} onClear={() => setSentSearch("")} />
               </div>
+              <ResultCount
+                shown={filteredSent.length}
+                total={sentQuery.data?.length ?? 0}
+                className="mb-2"
+              />
               {filteredSent.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   {t("notifications.sentSearchNoResults")}

@@ -84,9 +84,12 @@ import { useLanguage, type TranslationKey } from "@/lib/i18n";
 import {
   DashboardRidersTable,
   ExcelColumnsExportButton,
+  usePickedTableColumns,
 } from "@/components/dashboard-riders-table";
 import { fetchAllRows } from "@/lib/supabase-paginate";
 import { useRiderReportsRows } from "@/lib/use-rider-reports-rows";
+import { ClearFiltersButton } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 export const Route = createFileRoute("/_authenticated/admin/")({
   component: AdminOverview,
@@ -827,12 +830,18 @@ function RiderMonthDetailsContent({
   title,
   riderName,
   entry,
+  onlyColumns,
 }: {
   title: string;
   riderName: string | null;
   entry: RiderHistoryEntry;
+  onlyColumns?: string[];
 }) {
-  const cols = entry.columns.length > 0 ? entry.columns : Object.keys(entry.data);
+  const allCols = entry.columns.length > 0 ? entry.columns : Object.keys(entry.data);
+  // Only the columns picked to show on the dashboard (all of them if none
+  // were picked, or none of the picked ones is in this report).
+  const shownCols = onlyColumns?.length ? allCols.filter((c) => onlyColumns.includes(c)) : [];
+  const cols = shownCols.length > 0 ? shownCols : allCols;
   return (
     <div className="space-y-4 bg-background p-1">
       <div>
@@ -881,16 +890,22 @@ function RiderMonthDetailsExport({
   title,
   riderName,
   entry,
+  onlyColumns,
   company,
   t,
 }: {
   title: string;
   riderName: string | null;
   entry: RiderHistoryEntry;
+  onlyColumns?: string[];
   company: CompanyLetterhead | null;
   t: (key: TranslationKey) => string;
 }) {
-  const cols = entry.columns.length > 0 ? entry.columns : Object.keys(entry.data);
+  const allCols = entry.columns.length > 0 ? entry.columns : Object.keys(entry.data);
+  // Only the columns picked to show on the dashboard (all of them if none
+  // were picked, or none of the picked ones is in this report).
+  const shownCols = onlyColumns?.length ? allCols.filter((c) => onlyColumns.includes(c)) : [];
+  const cols = shownCols.length > 0 ? shownCols : allCols;
   return (
     <div
       style={{
@@ -1054,6 +1069,7 @@ function RiderMonthDetailsDialog({
   riderName,
   riderId,
   entry,
+  onlyColumns,
   company,
   canEdit,
   onSaved,
@@ -1063,6 +1079,7 @@ function RiderMonthDetailsDialog({
   riderName: string | null;
   riderId: string;
   entry: RiderHistoryEntry;
+  onlyColumns?: string[];
   company: CompanyLetterhead | null;
   canEdit: boolean;
   onSaved: () => void;
@@ -1073,6 +1090,7 @@ function RiderMonthDetailsDialog({
       title={title}
       riderName={riderName}
       entry={entry}
+      onlyColumns={onlyColumns}
       company={company}
       t={t}
     />
@@ -1129,7 +1147,12 @@ function RiderMonthDetailsDialog({
             onSave={handleSave}
           />
         ) : (
-          <RiderMonthDetailsContent title={title} riderName={riderName} entry={entry} />
+          <RiderMonthDetailsContent
+            title={title}
+            riderName={riderName}
+            entry={entry}
+            onlyColumns={onlyColumns}
+          />
         )}
         {portal}
       </DialogContent>
@@ -1210,6 +1233,7 @@ interface FoundRider {
 
 function RiderSearchCard({
   t,
+  detailColumns,
   lang,
   delay,
   company,
@@ -1220,6 +1244,9 @@ function RiderSearchCard({
   fromMs,
   toMs,
 }: {
+  // The columns picked for the dashboard's riders table — the details
+  // window and its PDF show only these.
+  detailColumns?: string[];
   t: (key: TranslationKey) => string;
   lang: "ar" | "en";
   delay: number;
@@ -1549,6 +1576,7 @@ function RiderSearchCard({
                         </TableCell>
                         <TableCell className="text-end">
                           <RiderMonthDetailsDialog
+                            onlyColumns={detailColumns}
                             title={reportDateLabel(entry.day, entry.month, entry.year, lang)}
                             riderName={foundRider?.riderName ?? null}
                             riderId={foundRider!.id}
@@ -1698,8 +1726,9 @@ function AdminOverview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [latestReport?.year, latestReport?.month]);
 
-  const [rangeFrom, setRangeFrom] = useState("");
-  const [rangeTo, setRangeTo] = useState("");
+  // Remembered in this browser, like every filter on the admin pages.
+  const [rangeFrom, setRangeFrom] = usePersistentState("daily.from", "");
+  const [rangeTo, setRangeTo] = usePersistentState("daily.to", "");
   // Only seeds the fields once, the first time a default becomes available
   // — never overwrites a range the admin already picked.
   useEffect(() => {
@@ -1707,7 +1736,7 @@ function AdminOverview() {
       setRangeFrom(defaultRange.from);
       setRangeTo(defaultRange.to);
     }
-  }, [defaultRange, rangeFrom, rangeTo]);
+  }, [defaultRange, rangeFrom, rangeTo, setRangeFrom, setRangeTo]);
 
   const DAY_MS = 86_400_000;
   const parseIsoDate = (s: string) => {
@@ -1881,7 +1910,18 @@ function AdminOverview() {
   // this app. Applied once here, by pre-filtering the raw report rows
   // before anything else reads them, so every downstream computation
   // respects it automatically instead of needing its own area check.
-  const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
+  const [areaFilter, setAreaFilter] = usePersistentState<Set<string>>("daily.areas", new Set());
+  const filtersActive =
+    areaFilter.size > 0 ||
+    (!!defaultRange && (rangeFrom !== defaultRange.from || rangeTo !== defaultRange.to));
+  const clearFilters = () => {
+    setAreaFilter(new Set());
+    setPrevRange(null);
+    if (defaultRange) {
+      setRangeFrom(defaultRange.from);
+      setRangeTo(defaultRange.to);
+    }
+  };
   const areas = useMemo(
     () =>
       [
@@ -1981,6 +2021,10 @@ function AdminOverview() {
     persistDashboardFilters({ metricColumns: [...next] });
   };
   const metricColumnsList = [...metricColumns];
+  // What the riders table shows (its own pick, else the comparison
+  // columns) — also all the search card's details window shows.
+  const [pickedTableColumns] = usePickedTableColumns("dashboard-daily-table-columns");
+  const detailColumns = pickedTableColumns ?? metricColumnsList;
   const primaryMetricColumn = metricColumnsList[0] ?? "auto";
   const extraMetricColumns = metricColumnsList.slice(1);
   // Shared between the "all riders" table's own search box and every KPI
@@ -2283,6 +2327,7 @@ function AdminOverview() {
 
       <RiderSearchCard
         t={t}
+        detailColumns={detailColumns}
         lang={lang}
         delay={180}
         company={companyLetterhead}
@@ -2328,6 +2373,7 @@ function AdminOverview() {
                     t={t}
                   />
                 )}
+                <ClearFiltersButton show={filtersActive} onClear={clearFilters} />
                 {rows.length > 0 && (
                   <ExcelColumnsExportButton
                     columns={[...exportBaseColumns, ...availableColumns]}

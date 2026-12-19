@@ -79,7 +79,7 @@ export const getRiderDocumentViewUrl = createServerFn({ method: "POST" })
     // the same way (that's the existing site-wide model), just not a view
     // of a document that can carry their photo, full name and ID number.
     if (!rider.hasPassword) {
-      throw new Error("لازم تعمل كلمة مرور لحسابك الأول عشان تقدر تعرض المستند");
+      throw new Error("يجب إنشاء كلمة مرور لحسابك أولًا لعرض المستند");
     }
 
     const { data: row } = await supabaseAdmin

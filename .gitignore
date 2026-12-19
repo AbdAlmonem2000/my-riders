@@ -40,3 +40,7 @@ tsconfig.tsbuildinfo
 *.njsproj
 *.sln
 *.sw?
+
+# HungerStation Partner Center network capture (contains session tokens)
+hurrier.har
+*.har

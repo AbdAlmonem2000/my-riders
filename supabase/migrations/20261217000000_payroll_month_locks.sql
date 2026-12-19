@@ -91,8 +91,7 @@ BEGIN
   -- An invoice row's rider link being cleared because the rider was deleted
   -- (ON DELETE SET NULL), or its note changing, doesn't touch the money.
   IF TG_TABLE_NAME = 'payroll_invoice_rows' AND TG_OP = 'UPDATE'
-     AND NEW.data IS NOT DISTINCT FROM OLD.data
-     AND NEW.manual_adjustment IS NOT DISTINCT FROM OLD.manual_adjustment THEN
+     AND NEW.data IS NOT DISTINCT FROM OLD.data THEN
     RETURN NEW;
   END IF;
   _invoice := CASE WHEN TG_OP = 'DELETE' THEN OLD.invoice_id ELSE NEW.invoice_id END;

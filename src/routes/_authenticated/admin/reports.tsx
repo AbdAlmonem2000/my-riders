@@ -485,7 +485,7 @@ function AdminReports() {
     const res = await uploadPhotosFn({ data: { date: dateIso, rows } });
     toast.success(
       lang === "ar"
-        ? `تم حفظ صور ${res.matched} مندوب لليوم ده${res.unmatched ? ` (${res.unmatched} غير معروف)` : ""}`
+        ? `تم حفظ صور ${res.matched} مندوب لهذا اليوم${res.unmatched ? ` (${res.unmatched} غير معروف)` : ""}`
         : `Saved photos for ${res.matched} riders for this day${res.unmatched ? ` (${res.unmatched} unmatched)` : ""}`,
     );
     queryClient.invalidateQueries({ queryKey: ["rider-daily-photos"] });

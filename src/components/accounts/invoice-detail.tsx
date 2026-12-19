@@ -113,6 +113,8 @@ import {
 } from "@/components/accounts/shared";
 import { RiderCount } from "@/components/accounts/page-header";
 import { notifyPayrollChanged } from "@/components/accounts/linked-report-sync";
+import { ClearFiltersButton } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 // Memoized: saving one cell patches only that row in the query cache, so
 // every other row (hundreds of them, each full of inputs) is skipped instead
@@ -352,13 +354,13 @@ export function InvoiceDetail({
   const [deletingSheetId, setDeletingSheetId] = useState<string | null>(null);
   const [selectedColumns, setSelectedColumns] = useState<Set<string>>(new Set());
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = usePersistentState("invoice.search", "");
   const [addColumnOpen, setAddColumnOpen] = useState(false);
   const [fillColumn, setFillColumn] = useState<string | null>(null);
   const [formulaOpen, setFormulaOpen] = useState(false);
   const [deletingColumn, setDeletingColumn] = useState<string | null>(null);
   const [editingColumn, setEditingColumn] = useState<InvoiceColumnInfo | null>(null);
-  const [sort, setSort] = useState<SortState>(null);
+  const [sort, setSort] = usePersistentState<SortState>("invoice.sort", null);
   const updateColumnFn = useServerFn(updateInvoiceColumn);
   const [confirmDeleteRows, setConfirmDeleteRows] = useState(false);
   // Each row keeps its own typed cell values (InvoiceRowLine), seeded once
@@ -1100,6 +1102,14 @@ export function InvoiceDetail({
                         className="h-8 w-56 ps-8 text-xs"
                       />
                     </div>
+                    <ClearFiltersButton
+                      show={search !== "" || sort !== null}
+                      onClear={() => {
+                        setSearch("");
+                        setSort(null);
+                      }}
+                      className="h-8"
+                    />
                     <Button size="sm" variant="outline" onClick={handleExport} className="gap-1.5">
                       <Download className="h-3.5 w-3.5" />
                       {t("invoices.exportButton")}

@@ -121,7 +121,7 @@ export const ABOUT_PROBLEM = {
         en: "Salaries worked out by hand in Excel, with advances and debts on the side",
       },
       solution: {
-        ar: "الفواتير والخصومات والرواتب مربوطة ببعض، والمتبقي على كل مندوب يترحّل وحده للشهر التالي",
+        ar: "الفواتير والخصومات والرواتب مرتبطة ببعضها، والمتبقي على كل مندوب يُرحَّل تلقائيًا للشهر التالي",
         en: "Invoices, deductions and salaries are linked, and what each rider still owes carries over to the next month on its own",
       },
     },

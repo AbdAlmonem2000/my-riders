@@ -591,7 +591,7 @@ export async function getDeductionsReport(
 const PercentSchema = z.number().min(0).max(100).nullable();
 const LeftoverSchema = z.enum(["same", "debt"]).default("same");
 const NEEDS_MIGRATION =
-  "ترحيل المتبقي للمديونيات محتاج تحديث قاعدة البيانات الأول (migration 20261212030000)";
+  "يتطلب ترحيل المتبقي للمديونيات تحديث قاعدة البيانات أولًا (migration 20261212030000)";
 const PeriodSchema = {
   month: z.number().int().min(1).max(12),
   year: z.number().int().min(2000).max(2100),
@@ -747,7 +747,7 @@ export const deleteDeductionList = createServerFn({ method: "POST" })
     const { supabase, userId } = context;
     const companyId = await resolveAccountsCompany(supabase, userId, "deductions", true);
     const list = await requireOwnList(supabase, companyId, data.listId);
-    if (list.kind !== "custom") throw new Error("السلف والمديونيات خصومات ثابتة ومينفعش تتحذف");
+    if (list.kind !== "custom") throw new Error("السلف والمديونيات خصومات ثابتة ولا يمكن حذفها");
     const { error } = await supabase
       .from("payroll_deduction_lists")
       .delete()
@@ -1241,7 +1241,7 @@ export const waiveDeductionEntry = createServerFn({ method: "POST" })
     const row = await requireOwnRow(supabase, companyId, data.rowId);
     const list = await requireOwnList(supabase, companyId, row.list_id);
     if (list.kind !== "custom")
-      throw new Error("السلف والمديونيات مينفعش تتشال — عدّل المبلغ بدل كده");
+      throw new Error("لا يمكن إلغاء السلف والمديونيات — عدّل المبلغ بدلًا من ذلك");
 
     const { remainingBefore, percent } = await rowBeforeMonth(supabase, row, data.month, data.year);
     const base = {
@@ -1278,7 +1278,7 @@ export const waiveDeductionEntry = createServerFn({ method: "POST" })
       if (error) {
         if (/kind_check/.test(error.message))
           throw new Error(
-            "شيل الخصم من المندوب محتاج تحديث قاعدة البيانات الأول (migration 20261212030000)",
+            "يتطلب إلغاء الخصم عن المندوب تحديث قاعدة البيانات أولًا (migration 20261212030000)",
           );
         throw new Error(error.message);
       }

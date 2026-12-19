@@ -137,6 +137,8 @@ import {
   type SortState,
   GRID_TABLE,
 } from "@/components/accounts/shared";
+import { ClearFiltersButton } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 const NEGATIVE_BG = "bg-red-50 dark:bg-red-950/40";
 // The pinned checkbox/name cells of a negative row: the same red, but laid
@@ -957,11 +959,11 @@ export function MonthlySummaryView({
     }
   };
 
-  const [negativeOnly, setNegativeOnly] = useState(false);
-  const [sort, setSort] = useState<SortState>(null);
+  const [negativeOnly, setNegativeOnly] = usePersistentState("salary.negativeOnly", false);
+  const [sort, setSort] = usePersistentState<SortState>("salary.sort", null);
   const onSort = (key: string) => setSort((s) => nextSort(s, key));
 
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = usePersistentState("salary.search", "");
   // The month's deduction controls start folded away; opened on demand.
   const [deductionsOpen, setDeductionsOpen] = useState(false);
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
@@ -970,9 +972,24 @@ export function MonthlySummaryView({
   const [addColumnOpen, setAddColumnOpen] = useState(false);
   const [fillColumn, setFillColumn] = useState<MonthlySummaryManualColumn | null>(null);
   const [deletingColumn, setDeletingColumn] = useState<MonthlySummaryManualColumn | null>(null);
-  const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
-  const areaOk = (r: { area: string | null }) =>
-    areaFilter.size === 0 || areaFilter.has(r.area?.trim() || "");
+  const [areaFilter, setAreaFilter] = usePersistentState<Set<string>>("salary.areas", new Set());
+  // The riders a picked staff member is limited to (empty = no limit).
+  const [userRiders, setUserRiders] = usePersistentState<Set<string>>(
+    "salary.userRiders",
+    new Set(),
+  );
+  const filtersActive =
+    search !== "" || negativeOnly || sort !== null || areaFilter.size > 0 || userRiders.size > 0;
+  const clearFilters = () => {
+    setSearch("");
+    setNegativeOnly(false);
+    setSort(null);
+    setAreaFilter(new Set());
+    setUserRiders(new Set());
+  };
+  const areaOk = (r: { area: string | null; riderId?: string | null }) =>
+    (areaFilter.size === 0 || areaFilter.has(r.area?.trim() || "")) &&
+    (userRiders.size === 0 || (!!r.riderId && userRiders.has(r.riderId)));
 
   // Shown/hidden columns and computed columns — read after mount (the page
   // is also rendered on the server, where there's no localStorage).
@@ -1202,7 +1219,7 @@ export function MonthlySummaryView({
     const pos = (r: SalaryRow) => rank.get(r.key) ?? Number.MAX_SAFE_INTEGER;
     return [...rows].sort((a, b) => pos(a) - pos(b));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [salaryRows, excludedRows, negativeOnly, search, sort, areaFilter, view.computed]);
+  }, [salaryRows, excludedRows, negativeOnly, search, sort, areaFilter, userRiders, view.computed]);
 
   const areas = useMemo(
     () =>
@@ -2286,9 +2303,17 @@ export function MonthlySummaryView({
                     {showUserFilter && (
                       <UserFilterPicker
                         onPickAreas={(a) => setAreaFilter(a ? new Set(a) : new Set())}
+                        onPickRiders={(ids) => setUserRiders(ids ? new Set(ids) : new Set())}
+                        selectedAreas={areaFilter}
+                        selectedRiders={userRiders}
                         t={t}
                       />
                     )}
+                    <ClearFiltersButton
+                      show={filtersActive}
+                      onClear={clearFilters}
+                      className="h-8"
+                    />
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button size="sm" variant="outline" className="gap-1.5">

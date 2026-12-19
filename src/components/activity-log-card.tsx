@@ -15,6 +15,8 @@ import {
 import { listCompanyActivity } from "@/lib/company-staff.functions";
 import { formatDateTime } from "@/lib/date-format";
 import type { Lang, TranslationKey } from "@/lib/i18n";
+import { ClearOneButton } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 // What each logged table is, in the words of the page it's edited on.
 const ENTITY_LABELS: Record<string, { ar: string; en: string }> = {
@@ -38,7 +40,7 @@ const ENTITY_LABELS: Record<string, { ar: string; en: string }> = {
   payroll_deduction_rows: { ar: "الخصومات (المناديب)", en: "Deductions (riders)" },
   payroll_deduction_entries: { ar: "خصومات الشهور", en: "Monthly deductions" },
   payroll_deduction_months: { ar: "تطبيق الخصومات على الشهور", en: "Deductions applied" },
-  payroll_salary_notes: { ar: "ملحوظات الرواتب", en: "Salary notes" },
+  payroll_salary_notes: { ar: "ملاحظات الرواتب", en: "Salary notes" },
 };
 
 const FIELD_LABELS: Record<string, { ar: string; en: string }> = {
@@ -64,17 +66,19 @@ const FIELD_LABELS: Record<string, { ar: string; en: string }> = {
 
 type T = (key: TranslationKey) => string;
 
+export const ENTITY_LABEL_MAP = ENTITY_LABELS;
+
 export function ActivityLogCard({
-  staff,
+  staff = [],
   t,
   lang,
 }: {
-  staff: { id: string; displayName: string | null; email: string | null }[];
+  staff?: { id: string; displayName: string | null; email: string | null }[];
   t: T;
   lang: Lang;
 }) {
   const listFn = useServerFn(listCompanyActivity);
-  const [userFilter, setUserFilter] = useState<string>("all");
+  const [userFilter, setUserFilter] = usePersistentState<string>("activity.user", "all");
   const query = useQuery({
     queryKey: ["company-activity-log", userFilter],
     queryFn: () =>
@@ -82,11 +86,18 @@ export function ActivityLogCard({
     staleTime: 0,
   });
 
+  // Staff names: the list passed in (the main account's Users page), or the
+  // ones the server sends along (a staff member with the activity log
+  // permission, who can't list the company's staff themselves).
   const nameById = useMemo(() => {
-    const m = new Map<string, string>();
+    const m = new Map<string, string>(Object.entries(query.data?.names ?? {}));
     for (const s of staff) m.set(s.id, s.displayName || s.email || "—");
     return m;
-  }, [staff]);
+  }, [staff, query.data?.names]);
+  const userOptions = useMemo(
+    () => [...nameById.entries()].map(([id, name]) => ({ id, name })),
+    [nameById],
+  );
 
   const who = (userId: string) =>
     userId === query.data?.botUserId
@@ -124,13 +135,14 @@ export function ActivityLogCard({
                   {t("users.activityMainAccount")}
                 </SelectItem>
               )}
-              {staff.map((s) => (
+              {userOptions.map((s) => (
                 <SelectItem key={s.id} value={s.id}>
-                  {s.displayName || s.email || "—"}
+                  {s.name}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          <ClearOneButton show={userFilter !== "all"} onClear={() => setUserFilter("all")} />
           <Button
             type="button"
             size="icon"

@@ -35,7 +35,10 @@ import { AreaFilterPicker } from "@/components/area-filter-picker";
 import { ExtraFilterPickers } from "@/components/extra-filter-picker";
 import { DEFAULT_SORT, SortPicker, sortRows, type SortState } from "@/components/sort-picker";
 import {
+  activeExtraFilterCount,
   buildExtraFilterOptions,
+  countBy,
+  extraFacetCount,
   matchesExtraFilter,
   type ExtraFilterState,
 } from "@/lib/rider-extra-filter";
@@ -117,6 +120,8 @@ import { errText } from "@/lib/error-text";
 import { formatDate } from "@/lib/date-format";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
 import { useViewMode } from "@/lib/use-view-mode";
+import { ClearFiltersButton, ResultCount } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 // ?rider=<id> opens that rider's documents (and their registered details)
 // straight away — how a click on a rider elsewhere (e.g. the Operating Cards
@@ -671,10 +676,14 @@ function DocumentSlot({
 
 function AddCustomDocument({
   saving,
+  labelSuggestions = [],
   t,
   onUpload,
 }: {
   saving: boolean;
+  // Names of additional documents already added for other riders (this
+  // rider's own left out), offered as one-click picks under the name box.
+  labelSuggestions?: string[];
   t: (key: TranslationKey) => string;
   onUpload: UploadFn;
 }) {
@@ -703,6 +712,16 @@ function AddCustomDocument({
   const normalizeLabel = (v: string) => v.trim().replace(/\s+/g, " ").toLowerCase();
   const matchingCardLabel =
     existingCardLabels.find((l) => normalizeLabel(l) === normalizeLabel(label)) ?? null;
+
+  // Previous names matching what's typed so far (all of them while empty),
+  // the one already typed out in full left out.
+  const typed = normalizeLabel(label);
+  const shownSuggestions = labelSuggestions
+    .filter((l) => {
+      const n = normalizeLabel(l);
+      return n !== typed && (!typed || n.includes(typed));
+    })
+    .slice(0, 12);
 
   const isOperatingCard = looksLikeOperatingCardLabel(label);
   const isNewCardType = isOperatingCard && !matchingCardLabel && existingCardLabels.length > 0;
@@ -794,6 +813,25 @@ function AddCustomDocument({
           onChange={(e) => setLabel(e.target.value)}
           placeholder={t("documents.customLabelPlaceholder")}
         />
+        {shownSuggestions.length > 0 && (
+          <div className="space-y-1">
+            <p className="text-[11px] text-muted-foreground">
+              {t("documents.customLabelSuggestions")}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {shownSuggestions.map((l) => (
+                <button
+                  key={l}
+                  type="button"
+                  onClick={() => setLabel(l)}
+                  className="rounded-full border bg-muted/50 px-2.5 py-0.5 text-xs hover:border-primary hover:bg-primary/10"
+                >
+                  {l}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <p className="text-[11px] text-muted-foreground">{t("documents.customCardHint")}</p>
         {isNewCardType && (
           <p className="text-[11px] font-medium text-amber-600">
@@ -1005,6 +1043,7 @@ function RiderProfileDialog({
   onOpenChange,
   docs,
   allCardDocs,
+  labelSuggestions,
   savingDocType,
   canWrite,
   canRotatePhotos,
@@ -1021,6 +1060,7 @@ function RiderProfileDialog({
   onOpenChange: (open: boolean) => void;
   docs: DocRow[];
   allCardDocs: DocRow[];
+  labelSuggestions: string[];
   savingDocType: string | null;
   canWrite: boolean;
   canRotatePhotos: boolean;
@@ -1292,6 +1332,14 @@ function RiderProfileDialog({
               <div className="mt-3">
                 <AddCustomDocument
                   saving={savingDocType === "new-custom"}
+                  labelSuggestions={labelSuggestions.filter(
+                    (l) =>
+                      !docs.some(
+                        (d) =>
+                          d.doc_type.startsWith("custom:") &&
+                          (d.label ?? "").trim().toLowerCase() === l.toLowerCase(),
+                      ),
+                  )}
                   t={t}
                   onUpload={onUpload}
                 />
@@ -1426,6 +1474,24 @@ function AdminDocuments() {
     () => (docsQuery.data ?? []).filter((d) => isOperatingCardDocType(d.doc_type, d.label)),
     [docsQuery.data],
   );
+  // Names of every additional document already added for any rider, most
+  // used first — offered as suggestions when adding another one, so the
+  // same document isn't typed again under a slightly different name.
+  const customLabelSuggestions = useMemo(() => {
+    const counts = new Map<string, { label: string; n: number }>();
+    for (const d of docsQuery.data ?? []) {
+      if (!d.doc_type.startsWith("custom:")) continue;
+      const label = d.label?.trim().replace(/\s+/g, " ");
+      if (!label) continue;
+      const key = label.toLowerCase();
+      const cur = counts.get(key);
+      if (cur) cur.n++;
+      else counts.set(key, { label, n: 1 });
+    }
+    return [...counts.values()]
+      .sort((a, b) => b.n - a.n || a.label.localeCompare(b.label, "ar"))
+      .map((x) => x.label);
+  }, [docsQuery.data]);
 
   // Every operating card number a rider holds (both slots), so the search
   // box can find a rider by their card number too, not just name/ID.
@@ -1470,7 +1536,7 @@ function AdminDocuments() {
 
   const { rider: focusRiderId } = Route.useSearch();
   const navigate = Route.useNavigate();
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = usePersistentState("documents.search", "");
   // Arriving with ?rider=<id>: narrow the list to that rider (so their card
   // is on screen) once the roster has loaded; their dialog opens itself via
   // defaultOpen below.
@@ -1481,7 +1547,7 @@ function AdminDocuments() {
     if (!r) return;
     focusAppliedRef.current = focusRiderId;
     setSearch(r.iqama_number || r.id_number || r.rider_name || "");
-  }, [focusRiderId, ridersQuery.data]);
+  }, [focusRiderId, ridersQuery.data, setSearch]);
   const clearFocusRider = () => {
     if (focusRiderId) navigate({ search: {}, replace: true });
   };
@@ -1495,60 +1561,130 @@ function AdminDocuments() {
   const openRider = openRiderId
     ? (ridersQuery.data?.find((x) => x.id === openRiderId) ?? null)
     : null;
-  const [statusFilter, setStatusFilter] = useState<"all" | DocStatus>("all");
+  const [statusFilter, setStatusFilter] = usePersistentState<"all" | DocStatus>(
+    "documents.status",
+    "all",
+  );
   // Only meaningful when statusFilter === "missing" — narrows "has
   // something missing" down to "is specifically missing THIS type"
   // (e.g. just the Ajeer contract), instead of any of the 10 slots.
-  const [missingDocTypeFilter, setMissingDocTypeFilter] = useState<"all" | DocType>("all");
-  const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
-  const [extraFilter, setExtraFilter] = useState<ExtraFilterState>({});
-  const [riderSort, setRiderSort] = useState<SortState>(DEFAULT_SORT);
+  const [missingDocTypeFilter, setMissingDocTypeFilter] = usePersistentState<"all" | DocType>(
+    "documents.missingType",
+    "all",
+  );
+  const [areaFilter, setAreaFilter] = usePersistentState<Set<string>>("documents.areas", new Set());
+  const [extraFilter, setExtraFilter] = usePersistentState<ExtraFilterState>("documents.extra", {});
+  // The riders a picked staff member is limited to (empty = no limit).
+  const [userRiders, setUserRiders] = usePersistentState<Set<string>>(
+    "documents.userRiders",
+    new Set(),
+  );
+  const [riderSort, setRiderSort] = usePersistentState<SortState>("documents.sort", DEFAULT_SORT);
+  const filtersActive =
+    search.trim() !== "" ||
+    statusFilter !== "all" ||
+    missingDocTypeFilter !== "all" ||
+    areaFilter.size > 0 ||
+    userRiders.size > 0 ||
+    activeExtraFilterCount(extraFilter) > 0 ||
+    riderSort.field !== "none";
+  const clearFilters = () => {
+    setSearch("");
+    setStatusFilter("all");
+    setMissingDocTypeFilter("all");
+    setAreaFilter(new Set());
+    setUserRiders(new Set());
+    setExtraFilter({});
+    setRiderSort(DEFAULT_SORT);
+    clearFocusRider();
+  };
   const extraFilterOptions = useMemo(
     () => buildExtraFilterOptions(ridersQuery.data ?? []),
     [ridersQuery.data],
   );
-  const filteredRiders = useMemo(() => {
-    const rows = ridersQuery.data ?? [];
+  // Each filter on its own, so every picker can count how many riders each
+  // of its options would leave given all the OTHER filters already picked.
+  const searchPass = useMemo(() => {
     const q = search.trim().toLowerCase();
-    let result = rows;
-    if (q) {
-      result = result.filter((r) =>
-        [
-          r.rider_name,
-          r.iqama_number,
-          r.id_number,
-          r.area,
-          ...(cardNumbersByRider.get(r.id) ?? []),
-        ].some((v) => (v ?? "").toLowerCase().includes(q)),
+    return (r: RiderRow) =>
+      !q ||
+      [
+        r.rider_name,
+        r.iqama_number,
+        r.id_number,
+        r.area,
+        ...(cardNumbersByRider.get(r.id) ?? []),
+      ].some((v) => (v ?? "").toLowerCase().includes(q));
+  }, [search, cardNumbersByRider]);
+  const areaPass = (r: { area: string | null }) =>
+    areaFilter.size === 0 || areaFilter.has(r.area?.trim() || "");
+  const userPass = (r: { id: string }) => userRiders.size === 0 || userRiders.has(r.id);
+  const statusPass = (r: { id: string }) => {
+    if (statusFilter === "missing" && missingDocTypeFilter !== "all") {
+      const doc = docsByRider.get(r.id)?.find((d) => d.doc_type === missingDocTypeFilter);
+      return statusOf(doc, missingDocTypeFilter) === "missing";
+    }
+    return statusFilter === "all" || (riderStatusCounts.get(r.id)?.[statusFilter] ?? 0) > 0;
+  };
+  // Search + user: the filters no picker counts against.
+  const commonRiders = useMemo(
+    () => (ridersQuery.data ?? []).filter((r) => searchPass(r) && userPass(r)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ridersQuery.data, searchPass, userRiders],
+  );
+  // Everything except the status pickers.
+  const baseRiders = useMemo(
+    () => commonRiders.filter((r) => areaPass(r) && matchesExtraFilter(r.extra, extraFilter)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commonRiders, areaFilter, extraFilter],
+  );
+  const statusOptionCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: baseRiders.length };
+    for (const f of STATUS_FILTERS) {
+      if (f.value === "all") continue;
+      const st = f.value;
+      counts[st] = baseRiders.filter((r) => (riderStatusCounts.get(r.id)?.[st] ?? 0) > 0).length;
+    }
+    return counts;
+  }, [baseRiders, riderStatusCounts]);
+  const missingTypeCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const dt of DOCUMENTS_PAGE_DOC_TYPES) {
+      counts.set(
+        dt,
+        baseRiders.filter(
+          (r) =>
+            statusOf(
+              docsByRider.get(r.id)?.find((d) => d.doc_type === dt),
+              dt,
+            ) === "missing",
+        ).length,
       );
     }
-    if (statusFilter === "missing" && missingDocTypeFilter !== "all") {
-      result = result.filter((r) => {
-        const doc = docsByRider.get(r.id)?.find((d) => d.doc_type === missingDocTypeFilter);
-        return statusOf(doc, missingDocTypeFilter) === "missing";
-      });
-    } else if (statusFilter !== "all") {
-      result = result.filter((r) => (riderStatusCounts.get(r.id)?.[statusFilter] ?? 0) > 0);
-    }
-    if (areaFilter.size > 0) {
-      result = result.filter((r) => areaFilter.has(r.area?.trim() || ""));
-    }
-    result = result.filter((r) => matchesExtraFilter(r.extra, extraFilter));
-    return sortRows(result, riderSort, (r, f) =>
-      f === "name" ? r.rider_name : f === "iqama" ? r.iqama_number : r.id_number,
-    );
-  }, [
-    ridersQuery.data,
-    riderSort,
-    search,
-    statusFilter,
-    missingDocTypeFilter,
-    areaFilter,
-    extraFilter,
-    riderStatusCounts,
-    cardNumbersByRider,
-    docsByRider,
-  ]);
+    return counts;
+  }, [baseRiders, docsByRider]);
+  const areaCounts = useMemo(
+    () =>
+      countBy(
+        commonRiders.filter((r) => statusPass(r) && matchesExtraFilter(r.extra, extraFilter)),
+        (r) => r.area?.trim() || "",
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commonRiders, extraFilter, statusFilter, missingDocTypeFilter, riderStatusCounts, docsByRider],
+  );
+  const extraFacetRows = useMemo(
+    () => commonRiders.filter((r) => areaPass(r) && statusPass(r)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commonRiders, areaFilter, statusFilter, missingDocTypeFilter, riderStatusCounts, docsByRider],
+  );
+  const filteredRiders = useMemo(
+    () =>
+      sortRows(baseRiders.filter(statusPass), riderSort, (r, f) =>
+        f === "name" ? r.rider_name : f === "iqama" ? r.iqama_number : r.id_number,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [baseRiders, riderSort, statusFilter, missingDocTypeFilter, riderStatusCounts, docsByRider],
+  );
 
   const [savingRiderId, setSavingRiderId] = useState<string | null>(null);
   const [savingDocType, setSavingDocType] = useState<string | null>(null);
@@ -1658,6 +1794,9 @@ function AdminDocuments() {
       await deleteDocFn({ data: { riderId, docType } });
       toast.success(t("documents.toastDeleteSuccess"));
       queryClient.invalidateQueries({ queryKey: ["rider-documents"] });
+      // The personal photo is also the rider's profile photo — gone too.
+      if (docType === "personal_photo")
+        queryClient.invalidateQueries({ queryKey: ["company-riders"] });
       queryClient.invalidateQueries({ queryKey: ["rider-documents-expiring"] });
       queryClient.invalidateQueries({ queryKey: ["expiry-alerts-docs"] });
       queryClient.invalidateQueries({ queryKey: ["expiry-alerts-full-riders"] });
@@ -1751,7 +1890,7 @@ function AdminDocuments() {
                   <SelectContent>
                     {STATUS_FILTERS.map((f) => (
                       <SelectItem key={f.value} value={f.value}>
-                        {t(f.key)}
+                        {t(f.key)} ({statusOptionCounts[f.value] ?? 0})
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -1765,10 +1904,12 @@ function AdminDocuments() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="all">{t("documents.missingAnyTypeOption")}</SelectItem>
+                      <SelectItem value="all">
+                        {t("documents.missingAnyTypeOption")} ({statusOptionCounts.missing ?? 0})
+                      </SelectItem>
                       {DOCUMENTS_PAGE_DOC_TYPES.map((dt) => (
                         <SelectItem key={dt} value={dt}>
-                          {t(docTypeKey(dt))}
+                          {t(docTypeKey(dt))} ({missingTypeCounts.get(dt) ?? 0})
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -1779,12 +1920,16 @@ function AdminDocuments() {
                     areas={areas}
                     selected={areaFilter}
                     onChange={setAreaFilter}
+                    counts={areaCounts}
                     t={t}
                   />
                 )}
                 {!adminCheck.data?.isStaff && (
                   <UserFilterPicker
                     onPickAreas={(a) => setAreaFilter(a ? new Set(a) : new Set())}
+                    onPickRiders={(ids) => setUserRiders(ids ? new Set(ids) : new Set())}
+                    selectedAreas={areaFilter}
+                    selectedRiders={userRiders}
                     t={t}
                   />
                 )}
@@ -1792,10 +1937,17 @@ function AdminDocuments() {
                   options={extraFilterOptions}
                   state={extraFilter}
                   onChange={setExtraFilter}
+                  countFor={(k, v) => extraFacetCount(extraFacetRows, extraFilter, k, v)}
                   t={t}
                 />
                 <SortPicker value={riderSort} onChange={setRiderSort} t={t} />
+                <ClearFiltersButton show={filtersActive} onClear={clearFilters} />
               </div>
+              <ResultCount
+                shown={filteredRiders.length}
+                total={ridersQuery.data.length}
+                className="mb-2"
+              />
               {filteredRiders.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   {t("documents.searchNoResults")}
@@ -2036,6 +2188,7 @@ function AdminDocuments() {
           }}
           docs={docsByRider.get(openRider.id) ?? []}
           allCardDocs={allCardDocs}
+          labelSuggestions={customLabelSuggestions}
           savingDocType={savingRiderId === openRider.id ? savingDocType : null}
           canWrite={canWrite}
           canRotatePhotos={canRotatePhotos}

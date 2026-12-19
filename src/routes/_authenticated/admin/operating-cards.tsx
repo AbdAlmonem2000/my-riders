@@ -1,3 +1,4 @@
+import { countBy } from "@/lib/rider-extra-filter";
 import { createFileRoute } from "@tanstack/react-router";
 import { useDocumentViewer } from "@/components/document-viewer";
 import { RiderQuickViewDialog, prefetchRiderQuickView } from "@/components/rider-quick-view-dialog";
@@ -104,6 +105,8 @@ import { errText } from "@/lib/error-text";
 import { formatDate } from "@/lib/date-format";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
 import { fetchAllRows } from "@/lib/supabase-paginate";
+import { ClearFiltersButton } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 const CARD_SEARCH_FIELDS = ["all", "name", "iqama", "id", "card", "plate"] as const;
 type CardSearchField = (typeof CARD_SEARCH_FIELDS)[number];
@@ -1013,8 +1016,11 @@ function AdminOperatingCards() {
   const deleteStockFn = useServerFn(deleteOperatingCardStock);
   const stockUrlFn = useServerFn(getOperatingCardStockFileUrl);
   const [addCardOpen, setAddCardOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [searchField, setSearchField] = useState<CardSearchField>("all");
+  const [search, setSearch] = usePersistentState("cards.search", "");
+  const [searchField, setSearchField] = usePersistentState<CardSearchField>(
+    "cards.searchField",
+    "all",
+  );
   const [bulkOpen, setBulkOpen] = useState(false);
   const [editingGroupKey, setEditingGroupKey] = useState<string | null>(null);
   const [deletingGroupKey, setDeletingGroupKey] = useState<string | null>(null);
@@ -1123,7 +1129,12 @@ function AdminOperatingCards() {
       ].sort((a, b) => a.localeCompare(b, "ar")),
     [ridersQuery.data],
   );
-  const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
+  const [areaFilter, setAreaFilter] = usePersistentState<Set<string>>("cards.areas", new Set());
+  // The riders a picked staff member is limited to (empty = no limit).
+  const [userRiders, setUserRiders] = usePersistentState<Set<string>>(
+    "cards.userRiders",
+    new Set(),
+  );
 
   const groups = useMemo(() => {
     const riderById = new Map((ridersQuery.data ?? []).map((r) => [r.id, r]));
@@ -1260,11 +1271,26 @@ function AdminOperatingCards() {
     [rows],
   );
 
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [statusFilter, setStatusFilter] = usePersistentState<StatusFilter>("cards.status", "all");
 
   // Card type filter: "all", a fixed slot's doc_type ("operating_card"), or
   // an extra type's name ("كرت تشغيل ...").
-  const [typeFilter, setTypeFilter] = useState<string>("all");
+  const [typeFilter, setTypeFilter] = usePersistentState<string>("cards.type", "all");
+  const filtersActive =
+    search.trim() !== "" ||
+    searchField !== "all" ||
+    areaFilter.size > 0 ||
+    userRiders.size > 0 ||
+    statusFilter !== "all" ||
+    typeFilter !== "all";
+  const clearFilters = () => {
+    setSearch("");
+    setSearchField("all");
+    setAreaFilter(new Set());
+    setUserRiders(new Set());
+    setStatusFilter("all");
+    setTypeFilter("all");
+  };
   const groupTypeKey = (g: CardGroup) => g.label ?? g.docType;
   const stockTypeKey = (stock: StockCard) => stock.label ?? "operating_card";
   const typeOptions = useMemo(() => {
@@ -1291,41 +1317,69 @@ function AdminOperatingCards() {
   const rowHasType = (r: CardRow, type: string) =>
     r.groups.some((g) => groupTypeKey(g) === type) || (!!r.stock && stockTypeKey(r.stock) === type);
 
-  const filteredRows = useMemo(() => {
-    let result = rows;
-    const q = search.trim().toLowerCase();
-    if (q) {
-      // The search-type picker narrows which field the typed text is
-      // matched against, so a bare number isn't ambiguous (is it a card,
-      // a plate, an Iqama?). "all" keeps the old match-anything behaviour.
-      const has = (v: string | null | undefined) => (v ?? "").toLowerCase().includes(q);
-      const f = searchField;
-      result = result.filter(
-        (g) =>
-          ((f === "all" || f === "card") && has(g.cardNumber)) ||
-          ((f === "all" || f === "plate") && has(g.plateNumber)) ||
-          g.riders.some(
-            (r) =>
-              ((f === "all" || f === "name") && has(r.riderName)) ||
-              ((f === "all" || f === "iqama") && has(r.iqamaNumber)) ||
-              ((f === "all" || f === "id") && has(r.idNumber)),
-          ),
-      );
-    }
-    if (areaFilter.size > 0) {
-      result = result.filter((g) => g.riders.some((r) => areaFilter.has(r.area?.trim() || "")));
-    }
-    if (statusFilter === "unassigned") {
-      result = result.filter((g) => g.riders.length === 0);
-    } else if (statusFilter !== "all") {
-      result = result.filter((g) => g.status === statusFilter);
-    }
-    if (typeFilter !== "all") {
-      result = result.filter((g) => rowHasType(g, typeFilter));
-    }
-    return result;
+  // Each filter on its own, so every picker counts how many cards each of
+  // its options would leave given all the OTHER filters already picked.
+  const searchQ = search.trim().toLowerCase();
+  const searchPass = (g: CardRow) => {
+    if (!searchQ) return true;
+    // The search-type picker narrows which field the typed text is
+    // matched against, so a bare number isn't ambiguous (is it a card,
+    // a plate, an Iqama?). "all" keeps the old match-anything behaviour.
+    const has = (v: string | null | undefined) => (v ?? "").toLowerCase().includes(searchQ);
+    const f = searchField;
+    return (
+      ((f === "all" || f === "card") && has(g.cardNumber)) ||
+      ((f === "all" || f === "plate") && has(g.plateNumber)) ||
+      g.riders.some(
+        (r) =>
+          ((f === "all" || f === "name") && has(r.riderName)) ||
+          ((f === "all" || f === "iqama") && has(r.iqamaNumber)) ||
+          ((f === "all" || f === "id") && has(r.idNumber)),
+      )
+    );
+  };
+  const userPass = (g: CardRow) =>
+    userRiders.size === 0 || g.riders.some((r) => userRiders.has(r.riderId));
+  const areaPass = (g: CardRow) =>
+    areaFilter.size === 0 || g.riders.some((r) => areaFilter.has(r.area?.trim() || ""));
+  const statusOk = (g: CardRow, st: StatusFilter) =>
+    st === "all" || (st === "unassigned" ? g.riders.length === 0 : g.status === st);
+  const statusPass = (g: CardRow) => statusOk(g, statusFilter);
+  const typePass = (g: CardRow) => typeFilter === "all" || rowHasType(g, typeFilter);
+  const commonRows = useMemo(
+    () => rows.filter((g) => searchPass(g) && userPass(g)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, search, searchField, areaFilter, statusFilter, typeFilter]);
+    [rows, searchQ, searchField, userRiders],
+  );
+  const statusCounts = useMemo(() => {
+    const base = commonRows.filter((g) => areaPass(g) && typePass(g));
+    const out = new Map<string, number>();
+    for (const f of STATUS_FILTERS)
+      out.set(f.value, base.filter((g) => statusOk(g, f.value)).length);
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commonRows, areaFilter, typeFilter]);
+  const typeCounts = useMemo(() => {
+    const base = commonRows.filter((g) => areaPass(g) && statusPass(g));
+    const out = new Map<string, number>([["all", base.length]]);
+    for (const [key] of typeOptions) out.set(key, base.filter((g) => rowHasType(g, key)).length);
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commonRows, areaFilter, statusFilter, typeOptions]);
+  const areaCounts = useMemo(
+    () =>
+      countBy(
+        commonRows.filter((g) => statusPass(g) && typePass(g)),
+        (g) => g.riders.map((r) => r.area?.trim() || ""),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commonRows, statusFilter, typeFilter],
+  );
+  const filteredRows = useMemo(
+    () => commonRows.filter((g) => areaPass(g) && statusPass(g) && typePass(g)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commonRows, areaFilter, statusFilter, typeFilter],
+  );
 
   // Ticked cards (by row key). Only the ones still shown count — changing a
   // filter never acts on cards you can't see.
@@ -1697,7 +1751,11 @@ function AdminOperatingCards() {
             {t("operatingCards.listTitle")}
           </CardTitle>
           <CardDescription>
-            {t("operatingCards.listDesc")} ({filteredRows.length})
+            {t("operatingCards.listDesc")} (
+            {filteredRows.length === rows.length
+              ? filteredRows.length
+              : `${filteredRows.length} ${t("filters.outOf")} ${rows.length}`}
+            )
           </CardDescription>
           {/* Search on its own full-width row, filters on the row below — so
               the search box never gets squeezed as filters are added. */}
@@ -1736,7 +1794,7 @@ function AdminOperatingCards() {
               <SelectContent>
                 {STATUS_FILTERS.map((f) => (
                   <SelectItem key={f.value} value={f.value}>
-                    {t(f.key)}
+                    {t(f.key)} ({statusCounts.get(f.value) ?? 0})
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -1747,10 +1805,12 @@ function AdminOperatingCards() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">{t("operatingCards.allTypes")}</SelectItem>
+                  <SelectItem value="all">
+                    {t("operatingCards.allTypes")} ({typeCounts.get("all") ?? 0})
+                  </SelectItem>
                   {typeOptions.map(([key, label]) => (
                     <SelectItem key={key} value={key}>
-                      {label}
+                      {label} ({typeCounts.get(key) ?? 0})
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -1761,15 +1821,20 @@ function AdminOperatingCards() {
                 areas={areas}
                 selected={areaFilter}
                 onChange={setAreaFilter}
+                counts={areaCounts}
                 t={t}
               />
             )}
             {!isStaff && (
               <UserFilterPicker
                 onPickAreas={(a) => setAreaFilter(a ? new Set(a) : new Set())}
+                onPickRiders={(ids) => setUserRiders(ids ? new Set(ids) : new Set())}
+                selectedAreas={areaFilter}
+                selectedRiders={userRiders}
                 t={t}
               />
             )}
+            <ClearFiltersButton show={filtersActive} onClear={clearFilters} />
           </div>
         </CardHeader>
         <CardContent>
@@ -1909,7 +1974,10 @@ function AdminOperatingCards() {
                               {distinctCount}/3
                             </Badge>
                           </TableCell>
-                          <TableCell className="whitespace-nowrap">
+                          <TableCell
+                            className="whitespace-nowrap"
+                            data-sort={g.hasFile && g.daysLeft != null ? String(g.daysLeft) : ""}
+                          >
                             {g.hasFile ? (
                               <StatusBadge status={g.status} daysLeft={g.daysLeft} t={t} />
                             ) : (
@@ -1918,7 +1986,10 @@ function AdminOperatingCards() {
                               </span>
                             )}
                           </TableCell>
-                          <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
+                          <TableCell
+                            className="whitespace-nowrap text-sm text-muted-foreground"
+                            data-sort={g.expiryDate ?? ""}
+                          >
                             {g.expiryDate ? formatDate(g.expiryDate) : "—"}
                           </TableCell>
                           <TableCell>

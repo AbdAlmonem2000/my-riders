@@ -146,7 +146,7 @@ export async function assertOperatingCardAssignment(
   if (mismatched.length > 0) {
     const otherArea = mismatched[0].area?.trim() || "بدون منطقة";
     throw new Error(
-      `كرت التشغيل رقم ${cardNumber} مستخدم بالفعل في منطقة "${otherArea}" مع: ${namesOf(mismatched)} — لازم يكونوا في نفس المنطقة`,
+      `كرت التشغيل رقم ${cardNumber} مستخدم بالفعل في منطقة "${otherArea}" مع: ${namesOf(mismatched)} — يجب أن يكونوا في نفس المنطقة`,
     );
   }
 }
@@ -284,6 +284,53 @@ export async function mirrorDocumentToPhoto(
   if (error) throw new Error(error.message);
 }
 
+// Deleting the photo on one side deletes it on the other too — otherwise
+// the copy left behind kept showing, and the photo sync below (which fills
+// in whichever side is missing) brought the deleted one straight back.
+export async function removeRiderProfilePhoto(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  companyId: string,
+  riderId: string,
+): Promise<void> {
+  const { data: rider } = await db
+    .from("riders")
+    .select("photo_url")
+    .eq("id", riderId)
+    .eq("company_id", companyId)
+    .maybeSingle();
+  if (!rider?.photo_url) return;
+  const { error } = await db
+    .from("riders")
+    .update({ photo_url: null, photo_rotation: 0 })
+    .eq("id", riderId)
+    .eq("company_id", companyId);
+  if (error) throw new Error(error.message);
+  const pub = publicPhotoPath(rider.photo_url);
+  if (pub) await db.storage.from("rider-photos").remove([pub]);
+}
+
+export async function removePersonalPhotoDocument(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  companyId: string,
+  riderId: string,
+): Promise<void> {
+  const { data: doc } = await db
+    .from("rider_documents")
+    .select("id, storage_path")
+    .eq("rider_id", riderId)
+    .eq("doc_type", "personal_photo")
+    .eq("company_id", companyId)
+    .maybeSingle();
+  if (!doc) return;
+  const { error } = await db.from("rider_documents").delete().eq("id", doc.id);
+  if (error) throw new Error(error.message);
+  if (doc.storage_path) {
+    await deleteDocumentFileIfOrphaned(db, companyId, doc.storage_path, doc.id);
+  }
+}
+
 // Brings riders whose two copies drifted apart (photos changed before the
 // two were linked, or from the rider's data) back to one image: the newer
 // copy wins; a rider with only one copy gets it in the other place too.
@@ -396,7 +443,7 @@ const UploadInput = z.object({
 });
 
 const NOTE_MIGRATION_MSG =
-  "لازم تشغّل ملف الـ migration الخاص بنص المستندات (20261212040000_rider_documents_note.sql) الأول";
+  "يجب تشغيل ملف الـ migration الخاص بنص المستندات (20261212040000_rider_documents_note.sql) أولًا";
 function isMissingNoteColumn(err: { message?: string } | null | undefined): boolean {
   return !!err?.message && /\bnote\b/.test(err.message);
 }
@@ -416,7 +463,7 @@ export const uploadRiderDocument = createServerFn({ method: "POST" })
       throw new Error("امتداد الملف غير مسموح — يُقبل فقط JPG أو PNG أو PDF");
     }
     if (data.docType === "personal_photo" && !hasAllowedImageExtension(data.fileName)) {
-      throw new Error("الصورة الشخصية لازم تكون JPG أو PNG فقط");
+      throw new Error("يجب أن تكون الصورة الشخصية بصيغة JPG أو PNG فقط");
     }
 
     const { data: rider } = await supabase
@@ -448,7 +495,7 @@ export const uploadRiderDocument = createServerFn({ method: "POST" })
     let label: string | null = null;
     if (!isKnownDocType(data.docType)) {
       label = data.label?.trim() || prev?.label || null;
-      if (!label) throw new Error("لازم تكتب اسم المستند");
+      if (!label) throw new Error("يجب إدخال اسم المستند");
     }
     // A fixed slot's expiry requirement is baked into its type key; a
     // custom one is whatever was chosen when it was created (or re-chosen
@@ -460,11 +507,13 @@ export const uploadRiderDocument = createServerFn({ method: "POST" })
     const plateNumber = data.plateNumber?.trim() || null;
 
     if (isCard) {
-      if (!cardNumber) throw new Error("لازم إدخال رقم كرت التشغيل");
+      if (!cardNumber) throw new Error("يجب إدخال رقم كرت التشغيل");
       if (!isValidOperatingCardNumber(cardNumber)) {
-        throw new Error(`رقم كرت التشغيل لازم يكون بالشكل ${OPERATING_CARD_NUMBER_FORMAT} بالظبط`);
+        throw new Error(
+          `يجب أن يكون رقم كرت التشغيل بالصيغة ${OPERATING_CARD_NUMBER_FORMAT} تمامًا`,
+        );
       }
-      if (!plateNumber) throw new Error("لازم إدخال رقم اللوحة");
+      if (!plateNumber) throw new Error("يجب إدخال رقم اللوحة");
       await assertOperatingCardAssignment(
         companyId,
         data.riderId,
@@ -574,7 +623,7 @@ export const updateRiderDocumentExpiry = createServerFn({ method: "POST" })
       .eq("doc_type", data.docType)
       .eq("company_id", companyId)
       .maybeSingle();
-    if (!existing) throw new Error("لازم ترفع الملف أول مرة قبل ما تقدر تعدّل تاريخه");
+    if (!existing) throw new Error("يجب رفع الملف أولًا قبل تعديل تاريخه");
     if (!docTypeNeedsExpiry(data.docType, existing.needs_expiry)) {
       throw new Error("هذا النوع من المستندات ليس له تاريخ انتهاء");
     }
@@ -584,11 +633,13 @@ export const updateRiderDocumentExpiry = createServerFn({ method: "POST" })
     let cardNumber: string | null = existing.card_number;
     if (isCard) {
       const newCardNumber = data.cardNumber?.trim() || null;
-      if (!newCardNumber) throw new Error("لازم إدخال رقم كرت التشغيل");
+      if (!newCardNumber) throw new Error("يجب إدخال رقم كرت التشغيل");
       if (!isValidOperatingCardNumber(newCardNumber)) {
-        throw new Error(`رقم كرت التشغيل لازم يكون بالشكل ${OPERATING_CARD_NUMBER_FORMAT} بالظبط`);
+        throw new Error(
+          `يجب أن يكون رقم كرت التشغيل بالصيغة ${OPERATING_CARD_NUMBER_FORMAT} تمامًا`,
+        );
       }
-      if (!plateNumber) throw new Error("لازم إدخال رقم اللوحة");
+      if (!plateNumber) throw new Error("يجب إدخال رقم اللوحة");
       if (newCardNumber !== existing.card_number) {
         const { data: rider } = await supabase
           .from("riders")
@@ -680,6 +731,12 @@ export const deleteRiderDocument = createServerFn({ method: "POST" })
 
     if (existing.storage_path) {
       await deleteDocumentFileIfOrphaned(supabase, companyId, existing.storage_path, existing.id);
+    }
+
+    // The personal photo document IS the rider's profile photo.
+    if (data.docType === "personal_photo") {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      await removeRiderProfilePhoto(supabaseAdmin, companyId, data.riderId);
     }
 
     return { ok: true };

@@ -34,6 +34,8 @@ import {
   GRID_TABLE,
 } from "@/components/accounts/shared";
 import { RiderCount } from "@/components/accounts/page-header";
+import { ClearFiltersButton } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 const fmt = (n: number) => n.toLocaleString();
 
@@ -147,9 +149,9 @@ export function DeductionsReport({
     queryKey: ["payroll-deductions-report", companyId],
     queryFn: () => getDeductionsReport(supabase, companyId),
   });
-  const [search, setSearch] = useState("");
-  const [owingOnly, setOwingOnly] = useState(false);
-  const [sort, setSort] = useState<SortState>(null);
+  const [search, setSearch] = usePersistentState("deductionsReport.search", "");
+  const [owingOnly, setOwingOnly] = usePersistentState("deductionsReport.owingOnly", false);
+  const [sort, setSort] = usePersistentState<SortState>("deductionsReport.sort", null);
   const [openRow, setOpenRow] = useState<DeductionsReportRow | null>(null);
   const onSort = (key: string) => setSort((s) => nextSort(s, key));
 
@@ -251,6 +253,15 @@ export function DeductionsReport({
             <Checkbox checked={owingOnly} onCheckedChange={(v) => setOwingOnly(!!v)} />
             {t("invoices.reportOwingOnly")}
           </Label>
+          <ClearFiltersButton
+            show={search !== "" || owingOnly || sort !== null}
+            onClear={() => {
+              setSearch("");
+              setOwingOnly(false);
+              setSort(null);
+            }}
+            className="h-8"
+          />
           <Button size="sm" variant="outline" onClick={handleExport} className="gap-1.5">
             <Download className="h-3.5 w-3.5" />
             {t("invoices.exportButton")}

@@ -43,7 +43,7 @@ const CardTargetSchema = z.union([
       .max(100)
       .refine(
         looksLikeOperatingCardLabel,
-        `اسم الكرت المخصص لازم يبدأ بـ "${OPERATING_CARD_LABEL_PREFIX}" أو "${OPERATING_CARD_LABEL_PREFIX_EN}"`,
+        `يجب أن يبدأ اسم الكرت المخصص بـ "${OPERATING_CARD_LABEL_PREFIX}" أو "${OPERATING_CARD_LABEL_PREFIX_EN}"`,
       ),
   }),
 ]);
@@ -236,19 +236,19 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
       if (!iqama && !cardNumberRaw) return;
 
       if (!iqama || !looksLikeIdentifier(iqama)) {
-        rowErrors.push({ rowNumber, message: "رقم الإقامة فاضي أو غير صحيح" });
+        rowErrors.push({ rowNumber, message: "رقم الإقامة فارغ أو غير صحيح" });
         return;
       }
       if (!cardNumberRaw || !isValidOperatingCardNumber(cardNumberRaw)) {
         rowErrors.push({
           rowNumber,
-          message: `رقم كرت التشغيل "${cardNumberRaw ?? ""}" غير صحيح — لازم يكون بالشكل 38-00000000`,
+          message: `رقم كرت التشغيل "${cardNumberRaw ?? ""}" غير صحيح — يجب أن يكون بالصيغة 38-00000000`,
         });
         return;
       }
       const plateNumberRaw = cellText(row, data.plateNumberColumn);
       if (!plateNumberRaw) {
-        rowErrors.push({ rowNumber, message: "رقم اللوحة فاضي" });
+        rowErrors.push({ rowNumber, message: "رقم اللوحة فارغ" });
         return;
       }
       const expiryRaw = cellText(row, data.expiryDateColumn);
@@ -258,7 +258,7 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
         if (!expiryDate || !isValidExpiryDate(expiryDate)) {
           rowErrors.push({
             rowNumber,
-            message: `تاريخ الانتهاء "${expiryRaw}" مش مفهوم — استخدم الشكل يوم/شهر/سنة`,
+            message: `تاريخ الانتهاء "${expiryRaw}" غير مفهوم — استخدم الصيغة يوم/شهر/سنة`,
           });
           return;
         }
@@ -266,7 +266,7 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
 
       const rider = riderByIqama.get(iqama);
       if (!rider) {
-        rowErrors.push({ rowNumber, message: `رقم الإقامة "${iqama}" غير موجود عندك في النظام` });
+        rowErrors.push({ rowNumber, message: `رقم الإقامة "${iqama}" غير موجود في النظام` });
         return;
       }
       resolved.push({
@@ -281,7 +281,7 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
     });
 
     if (resolved.length === 0 && rowErrors.length === 0) {
-      throw new Error("الملف فاضي أو الأعمدة مش متعرّف عليها");
+      throw new Error("الملف فارغ أو تعذّر التعرّف على الأعمدة");
     }
     if (rowErrors.length > 0) {
       rowErrors.sort((a, b) => a.rowNumber - b.rowNumber);
@@ -346,7 +346,7 @@ export const bulkAssignOperatingCards = createServerFn({ method: "POST" })
           rowNumber: firstRowForCard,
           message: `كرت التشغيل رقم ${cardNumber} هيبقى معاه مناديب من مناطق مختلفة: ${members
             .map((m) => `${m.name} (${m.area})`)
-            .join("، ")} — لازم يكونوا في نفس المنطقة`,
+            .join("، ")} — يجب أن يكونوا في نفس المنطقة`,
         });
       }
     }
@@ -462,7 +462,7 @@ export const uploadOperatingCardFile = createServerFn({ method: "POST" })
       data.target,
     ).select("id");
     if (error) throw new Error(error.message);
-    if (!updated || updated.length === 0) throw new Error("رقم الكرت ده مش مرتبط بأي مندوب");
+    if (!updated || updated.length === 0) throw new Error("رقم الكرت هذا غير مرتبط بأي مندوب");
 
     const oldOnly = prevPaths.filter((p) => p !== data.storagePath) as string[];
     if (oldOnly.length > 0) {
@@ -505,7 +505,7 @@ export const updateOperatingCardGroup = createServerFn({ method: "POST" })
       throw new Error("تاريخ الانتهاء غير صحيح");
     }
     const plateNumber = data.plateNumber?.trim() || null;
-    if (!plateNumber) throw new Error("لازم إدخال رقم اللوحة");
+    if (!plateNumber) throw new Error("يجب إدخال رقم اللوحة");
 
     // Every operating-card row on a card number, of any type.
     const cardRowsOn = async (cardNumber: string) => {
@@ -530,14 +530,16 @@ export const updateOperatingCardGroup = createServerFn({ method: "POST" })
             data.target,
           )) as { data: { id: string; rider_id: string }[] | null }
         ).data ?? []);
-    if (scopeRows.length === 0) throw new Error("رقم الكرت ده مش مرتبط بأي مندوب");
+    if (scopeRows.length === 0) throw new Error("رقم الكرت هذا غير مرتبط بأي مندوب");
 
     const newCardNumber = data.newCardNumber?.trim() || null;
     const isRenumbering = !!newCardNumber && newCardNumber !== data.cardNumber;
 
     if (isRenumbering) {
       if (!isValidOperatingCardNumber(newCardNumber!)) {
-        throw new Error(`رقم كرت التشغيل لازم يكون بالشكل ${OPERATING_CARD_NUMBER_FORMAT} بالظبط`);
+        throw new Error(
+          `يجب أن يكون رقم كرت التشغيل بالصيغة ${OPERATING_CARD_NUMBER_FORMAT} تمامًا`,
+        );
       }
       const movingIds = [...new Set(scopeRows.map((r) => r.rider_id))];
       // Documents already on the new number, any type — each is one place.
@@ -567,7 +569,7 @@ export const updateOperatingCardGroup = createServerFn({ method: "POST" })
         if (mismatched.length > 0) {
           const otherArea = riderById.get(mismatched[0])?.area?.trim() || "بدون منطقة";
           throw new Error(
-            `كرت التشغيل رقم ${newCardNumber} مستخدم بالفعل في منطقة "${otherArea}" مع: ${namesOf(mismatched)} — لازم يكونوا في نفس المنطقة`,
+            `كرت التشغيل رقم ${newCardNumber} مستخدم بالفعل في منطقة "${otherArea}" مع: ${namesOf(mismatched)} — يجب أن يكونوا في نفس المنطقة`,
           );
         }
       }
@@ -589,7 +591,7 @@ export const updateOperatingCardGroup = createServerFn({ method: "POST" })
       )
       .select("id");
     if (error) throw new Error(error.message);
-    if (!updated || updated.length === 0) throw new Error("رقم الكرت ده مش مرتبط بأي مندوب");
+    if (!updated || updated.length === 0) throw new Error("رقم الكرت هذا غير مرتبط بأي مندوب");
 
     return { ok: true, updated: updated.length };
   });
@@ -661,7 +663,7 @@ export const deleteOperatingCardGroup = createServerFn({ method: "POST" })
       data.target,
     ).select("id");
     if (error) throw new Error(error.message);
-    if (!deleted || deleted.length === 0) throw new Error("رقم الكرت ده مش مرتبط بأي مندوب");
+    if (!deleted || deleted.length === 0) throw new Error("رقم الكرت هذا غير مرتبط بأي مندوب");
 
     const paths = [
       ...new Set((existing ?? []).map((r) => r.storage_path).filter(Boolean)),
@@ -797,7 +799,7 @@ export const addRiderToOperatingCard = createServerFn({ method: "POST" })
       data.target,
     ).maybeSingle();
     if (existingRow?.card_number && existingRow.card_number !== data.cardNumber) {
-      throw new Error("المندوب مرتبط بالفعل بكرت تشغيل تاني من نفس النوع — لازم يتشال منه الأول");
+      throw new Error("المندوب مرتبط بالفعل بكرت تشغيل آخر من النوع نفسه — يجب إزالته منه أولًا");
     }
 
     await assertOperatingCardAssignment(
@@ -942,7 +944,7 @@ export const uploadOperatingCardForm = createServerFn({ method: "POST" })
       .eq("company_id", companyId)
       .in("id", data.riderIds);
     const validRiderIds = new Set((riders ?? []).map((r) => r.id));
-    if (validRiderIds.size === 0) throw new Error("المندوبين غير موجودين");
+    if (validRiderIds.size === 0) throw new Error("المناديب غير موجودين");
 
     const { data: prevRows } = await supabase
       .from("rider_documents")
@@ -1166,7 +1168,7 @@ const StockCreateInput = z.object({
     .max(100)
     .refine(
       looksLikeOperatingCardLabel,
-      `اسم الكرت المخصص لازم يبدأ بـ "${OPERATING_CARD_LABEL_PREFIX}" أو "${OPERATING_CARD_LABEL_PREFIX_EN}"`,
+      `يجب أن يبدأ اسم الكرت المخصص بـ "${OPERATING_CARD_LABEL_PREFIX}" أو "${OPERATING_CARD_LABEL_PREFIX_EN}"`,
     )
     .nullable()
     .optional(),
@@ -1184,7 +1186,7 @@ export const createOperatingCardStock = createServerFn({ method: "POST" })
     const { companyId, supabaseAdmin } = await resolveStockCompany(supabase, userId, true);
 
     if (!isValidOperatingCardNumber(data.cardNumber)) {
-      throw new Error(`رقم كرت التشغيل لازم يكون بالشكل ${OPERATING_CARD_NUMBER_FORMAT} بالظبط`);
+      throw new Error(`يجب أن يكون رقم كرت التشغيل بالصيغة ${OPERATING_CARD_NUMBER_FORMAT} تمامًا`);
     }
     if (!isValidExpiryDate(data.expiryDate)) throw new Error("تاريخ الانتهاء غير صحيح");
     // The browser uploaded the file just before this call; it has to be in
@@ -1197,7 +1199,7 @@ export const createOperatingCardStock = createServerFn({ method: "POST" })
     const hasLabelColumn = await stockLabelColumnExists(supabaseAdmin);
     if (label && !hasLabelColumn) {
       throw new Error(
-        "الأنواع الإضافية في «إضافة كرت» لسه بتتفعل على قاعدة البيانات — استخدم «كرت التشغيل» الأساسي دلوقتي، أو جرّب النوع ده بعد شوية",
+        "الأنواع الإضافية في «إضافة كرت» قيد التفعيل على قاعدة البيانات — استخدم «كرت التشغيل» الأساسي حاليًا، أو أعد المحاولة بهذا النوع لاحقًا",
       );
     }
     const { error } = await stockTable(supabaseAdmin).insert({
@@ -1215,7 +1217,7 @@ export const createOperatingCardStock = createServerFn({ method: "POST" })
         throw new Error(`كرت التشغيل رقم ${data.cardNumber} موجود بالفعل في الكروت غير الموزعة`);
       }
       if (error.code === "42P01" || error.code === "PGRST205") {
-        throw new Error("الخاصية دي لسه بتتفعل على قاعدة البيانات، جرّب كمان شوية");
+        throw new Error("هذه الخاصية قيد التفعيل على قاعدة البيانات، أعد المحاولة بعد قليل");
       }
       throw new Error(error.message);
     }
@@ -1251,7 +1253,9 @@ export const updateOperatingCardStock = createServerFn({ method: "POST" })
     const renumber = !!newCardNumber && newCardNumber !== data.cardNumber;
     if (renumber) {
       if (!isValidOperatingCardNumber(newCardNumber!)) {
-        throw new Error(`رقم كرت التشغيل لازم يكون بالشكل ${OPERATING_CARD_NUMBER_FORMAT} بالظبط`);
+        throw new Error(
+          `يجب أن يكون رقم كرت التشغيل بالصيغة ${OPERATING_CARD_NUMBER_FORMAT} تمامًا`,
+        );
       }
       await assertCardNumberFree(supabaseAdmin, companyId, newCardNumber!);
     }
@@ -1310,7 +1314,7 @@ export const getOperatingCardStockFileUrl = createServerFn({ method: "POST" })
       .eq("company_id", companyId)
       .eq("card_number", data.cardNumber)
       .maybeSingle();
-    if (!row?.storage_path) throw new Error("الكرت ده مفيهوش ملف");
+    if (!row?.storage_path) throw new Error("لا يوجد ملف لهذا الكرت");
     const { data: signed, error } = await supabaseAdmin.storage
       .from("rider-documents")
       .createSignedUrl(

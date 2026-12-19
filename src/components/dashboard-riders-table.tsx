@@ -14,6 +14,8 @@ import {
 } from "@/components/ui/table";
 import { isNumericLike, metricNumber } from "@/lib/rider-metrics";
 import type { TranslationKey } from "@/lib/i18n";
+import { ClearOneButton, ResultCount } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 type T = (key: TranslationKey) => string;
 
@@ -182,6 +184,46 @@ function fmt(n: number): string {
 // filters the WHOLE dashboard to them, while the table itself keeps
 // showing everyone (the picked rider is just highlighted), so picking
 // another one is a single click.
+// The columns picked for the riders table (null = never picked → the
+// dashboard's comparison columns). Shared with the rider search card's
+// details window and its PDF, which show only these columns too — every
+// user of the same storageKey updates the moment the pick changes.
+const PICKED_EVENT = "dashboard-table-columns-changed";
+
+function readPicked(storageKey: string): string[] | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(storageKey);
+    const v = raw ? (JSON.parse(raw) as unknown) : null;
+    return Array.isArray(v) ? v.map(String) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function usePickedTableColumns(storageKey: string) {
+  const [picked, setPicked] = useState<string[] | null>(() => readPicked(storageKey));
+  useEffect(() => {
+    setPicked(readPicked(storageKey));
+    const onChange = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === storageKey) setPicked(readPicked(storageKey));
+    };
+    window.addEventListener(PICKED_EVENT, onChange);
+    return () => window.removeEventListener(PICKED_EVENT, onChange);
+  }, [storageKey]);
+  const savePicked = (next: string[] | null) => {
+    setPicked(next);
+    try {
+      if (next === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // not remembered, still works for this visit
+    }
+    window.dispatchEvent(new CustomEvent(PICKED_EVENT, { detail: storageKey }));
+  };
+  return [picked, savePicked] as const;
+}
+
 export function DashboardRidersTable({
   rows,
   reportRows,
@@ -207,27 +249,10 @@ export function DashboardRidersTable({
   storageKey: string;
   t: T;
 }) {
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = usePersistentState(`ridersTable.search:${storageKey}`, "");
   const [pickOpen, setPickOpen] = useState(false);
   // null = never picked here yet → follow defaultColumns.
-  const [picked, setPicked] = useState<string[] | null>(null);
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) setPicked(JSON.parse(raw) as string[]);
-    } catch {
-      // ignore
-    }
-  }, [storageKey]);
-  const savePicked = (next: string[] | null) => {
-    setPicked(next);
-    try {
-      if (next === null) localStorage.removeItem(storageKey);
-      else localStorage.setItem(storageKey, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
-  };
+  const [picked, savePicked] = usePickedTableColumns(storageKey);
 
   const columns = useMemo(() => {
     const base = picked ?? defaultColumns;
@@ -356,6 +381,8 @@ export function DashboardRidersTable({
             className="ps-9"
           />
         </div>
+        <ClearOneButton show={search !== ""} onClear={() => setSearch("")} />
+        <ResultCount shown={sorted.length} total={rows.length} />
         {selected && (
           <div className="flex items-center gap-1.5 rounded-md bg-primary/10 px-2.5 py-1.5 text-xs">
             <span className="text-muted-foreground">{t("admin.dashboardSelectedRider")}:</span>
@@ -373,10 +400,17 @@ export function DashboardRidersTable({
       </div>
 
       <div className="max-h-[28rem] overflow-auto rounded-lg border">
-        <Table wrapperClassName="overflow-visible">
+        {/* Separate (not collapsed) borders: with collapsed borders the
+            browser draws the pinned name column's border and background
+            apart from the cell, so the values scrolling sideways showed
+            through/under the riders' names. Row lines are drawn per cell. */}
+        <Table
+          wrapperClassName="overflow-visible"
+          className="border-separate border-spacing-0 [&_td]:border-b [&_th]:border-b"
+        >
           <TableHeader className="sticky top-0 z-20 bg-muted [&_th]:h-9 [&_th]:text-xs">
             <TableRow className="hover:bg-transparent">
-              <TableHead className="whitespace-nowrap border-e bg-muted md:sticky md:start-0 md:z-30">
+              <TableHead className="whitespace-nowrap border-e bg-muted md:sticky md:start-0 md:z-30 md:shadow-[0_0_6px_rgba(0,0,0,0.08)]">
                 {t("admin.riderNameLabel")}
               </TableHead>
               {showMetricOnly ? (
@@ -417,10 +451,10 @@ export function DashboardRidersTable({
                       layered on top) so scrolled cells never show through. */}
                   <TableCell
                     className={
-                      "min-w-[9rem] max-w-[11rem] border-e bg-background py-1.5 md:sticky md:start-0 md:z-10 md:max-w-none md:whitespace-nowrap" +
+                      "min-w-[9rem] max-w-[11rem] border-e py-1.5 md:sticky md:start-0 md:z-10 md:max-w-none md:whitespace-nowrap md:shadow-[0_0_6px_rgba(0,0,0,0.08)]" +
                       (isActive
-                        ? " bg-gradient-to-r from-primary/10 to-primary/10"
-                        : " group-hover:bg-muted")
+                        ? " bg-[color-mix(in_oklab,var(--primary)_10%,var(--background))]"
+                        : " bg-background group-hover:bg-muted")
                     }
                   >
                     <div className="font-medium">{r.riderName || "—"}</div>

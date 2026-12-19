@@ -1,3 +1,4 @@
+import { countBy } from "@/lib/rider-extra-filter";
 import { createFileRoute } from "@tanstack/react-router";
 import { useDocumentViewer } from "@/components/document-viewer";
 import { useServerFn } from "@tanstack/react-start";
@@ -73,6 +74,8 @@ import { errText } from "@/lib/error-text";
 import { formatDate } from "@/lib/date-format";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
 import { fetchAllRows } from "@/lib/supabase-paginate";
+import { ClearFiltersButton } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 export const Route = createFileRoute("/_authenticated/admin/expiry-alerts")({
   component: AdminExpiryAlerts,
@@ -156,11 +159,13 @@ function DocTypeFilterPicker({
   options,
   selected,
   onChange,
+  counts,
   t,
 }: {
   options: { value: string; label: string }[];
   selected: Set<string>;
   onChange: (next: Set<string>) => void;
+  counts?: Map<string, number>;
   t: (key: TranslationKey) => string;
 }) {
   const [open, setOpen] = useState(false);
@@ -204,6 +209,11 @@ function DocTypeFilterPicker({
             >
               <Checkbox checked={selected.has(o.value)} onCheckedChange={() => toggle(o.value)} />
               <span className="truncate">{o.label}</span>
+              {counts && (
+                <span className="ms-auto text-xs text-muted-foreground">
+                  {counts.get(o.value) ?? 0}
+                </span>
+              )}
             </label>
           ))}
         </div>
@@ -380,10 +390,33 @@ function AdminExpiryAlerts() {
   const { t } = useLanguage();
   const isAdminFn = useServerFn(checkIsAdmin);
   const downloadUrlFn = useServerFn(getRiderDocumentDownloadUrl);
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | DocStatus>("all");
-  const [docTypeFilter, setDocTypeFilter] = useState<Set<string>>(new Set());
-  const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
+  const [search, setSearch] = usePersistentState("expiry.search", "");
+  const [statusFilter, setStatusFilter] = usePersistentState<"all" | DocStatus>(
+    "expiry.status",
+    "all",
+  );
+  const [docTypeFilter, setDocTypeFilter] = usePersistentState<Set<string>>(
+    "expiry.docTypes",
+    new Set(),
+  );
+  const [areaFilter, setAreaFilter] = usePersistentState<Set<string>>("expiry.areas", new Set());
+  // The riders a picked staff member is limited to (empty = no limit).
+  const [userRiders, setUserRiders] = usePersistentState<Set<string>>(
+    "expiry.userRiders",
+    new Set(),
+  );
+  const filtersActive =
+    search.trim() !== "" ||
+    statusFilter !== "all" ||
+    docTypeFilter.size > 0 ||
+    areaFilter.size > 0 ||
+    userRiders.size > 0;
+  const clearFilters = () => {
+    setSearch("");
+    setStatusFilter("all");
+    setDocTypeFilter(new Set());
+    setAreaFilter(new Set());
+  };
 
   const adminCheck = useQuery({ queryKey: ["is-admin"], queryFn: () => isAdminFn() });
   const isStaff = !!adminCheck.data?.isStaff;
@@ -568,30 +601,63 @@ function AdminExpiryAlerts() {
     [ridersQuery.data],
   );
 
-  const filtered = useMemo(() => {
-    let result = displayRows;
-    const q = search.trim().toLowerCase();
-    if (q) {
-      result = result.filter((row) =>
-        row.riders.some(
-          (r) =>
-            r.name.toLowerCase().includes(q) ||
-            (r.iqamaNumber ?? "").toLowerCase().includes(q) ||
-            (r.idNumber ?? "").toLowerCase().includes(q),
-        ),
-      );
-    }
-    if (areaFilter.size > 0) {
-      result = result.filter((row) => areaFilter.has(row.area?.trim() || ""));
-    }
-    if (docTypeFilter.size > 0) {
-      result = result.filter((row) => docTypeFilter.has(row.docType));
-    }
-    if (statusFilter !== "all") {
-      result = result.filter((row) => row.status === statusFilter);
-    }
-    return [...result].sort((a, b) => (a.daysLeft ?? 0) - (b.daysLeft ?? 0));
-  }, [displayRows, search, areaFilter, docTypeFilter, statusFilter]);
+  // Each filter on its own, so every picker counts how many rows each of
+  // its options would leave given all the OTHER filters already picked.
+  const searchQ = search.trim().toLowerCase();
+  const searchPass = (row: DisplayRow) =>
+    !searchQ ||
+    row.riders.some(
+      (r) =>
+        r.name.toLowerCase().includes(searchQ) ||
+        (r.iqamaNumber ?? "").toLowerCase().includes(searchQ) ||
+        (r.idNumber ?? "").toLowerCase().includes(searchQ),
+    );
+  const areaPass = (row: DisplayRow) =>
+    areaFilter.size === 0 || areaFilter.has(row.area?.trim() || "");
+  const userPass = (row: DisplayRow) =>
+    userRiders.size === 0 || row.riders.some((r) => userRiders.has(r.id));
+  const typePass = (row: DisplayRow) => docTypeFilter.size === 0 || docTypeFilter.has(row.docType);
+  const statusPass = (row: DisplayRow) => statusFilter === "all" || row.status === statusFilter;
+  const commonRows = useMemo(
+    () => displayRows.filter((row) => searchPass(row) && userPass(row)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [displayRows, searchQ, userRiders],
+  );
+  const statusCounts = useMemo(
+    () =>
+      countBy(
+        commonRows.filter((r) => areaPass(r) && typePass(r)),
+        (r) => r.status,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commonRows, areaFilter, docTypeFilter],
+  );
+  const typeCounts = useMemo(
+    () =>
+      countBy(
+        commonRows.filter((r) => areaPass(r) && statusPass(r)),
+        (r) => r.docType,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commonRows, areaFilter, statusFilter],
+  );
+  const areaCounts = useMemo(
+    () =>
+      countBy(
+        commonRows.filter((r) => typePass(r) && statusPass(r)),
+        (r) => r.area?.trim() || "",
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commonRows, docTypeFilter, statusFilter],
+  );
+  const filtered = useMemo(
+    () =>
+      commonRows
+        .filter((r) => areaPass(r) && typePass(r) && statusPass(r))
+        .sort((a, b) => (a.daysLeft ?? 0) - (b.daysLeft ?? 0)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commonRows, areaFilter, docTypeFilter, statusFilter],
+  );
 
   const renewingItem = items.find((it) => it.id === renewingItemId) ?? null;
 
@@ -620,7 +686,11 @@ function AdminExpiryAlerts() {
             {t("expiryAlerts.listTitle")}
           </CardTitle>
           <CardDescription>
-            {t("expiryAlerts.listDesc")} ({filtered.length})
+            {t("expiryAlerts.listDesc")} (
+            {filtered.length === displayRows.length
+              ? filtered.length
+              : `${filtered.length} ${t("filters.outOf")} ${displayRows.length}`}
+            )
           </CardDescription>
           <div className="flex flex-col gap-2 pt-2 sm:flex-row sm:flex-wrap">
             <div className="relative flex-1 sm:min-w-[200px]">
@@ -642,7 +712,11 @@ function AdminExpiryAlerts() {
               <SelectContent>
                 {STATUS_FILTERS.map((f) => (
                   <SelectItem key={f.value} value={f.value}>
-                    {t(f.key)}
+                    {t(f.key)} (
+                    {f.value === "all"
+                      ? [...statusCounts.values()].reduce((a, b) => a + b, 0)
+                      : (statusCounts.get(f.value) ?? 0)}
+                    )
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -652,6 +726,7 @@ function AdminExpiryAlerts() {
                 options={docTypeOptions}
                 selected={docTypeFilter}
                 onChange={setDocTypeFilter}
+                counts={typeCounts}
                 t={t}
               />
             )}
@@ -660,15 +735,20 @@ function AdminExpiryAlerts() {
                 areas={areas}
                 selected={areaFilter}
                 onChange={setAreaFilter}
+                counts={areaCounts}
                 t={t}
               />
             )}
             {!isStaff && (
               <UserFilterPicker
                 onPickAreas={(a) => setAreaFilter(a ? new Set(a) : new Set())}
+                onPickRiders={(ids) => setUserRiders(ids ? new Set(ids) : new Set())}
+                selectedAreas={areaFilter}
+                selectedRiders={userRiders}
                 t={t}
               />
             )}
+            <ClearFiltersButton show={filtersActive} onClear={clearFilters} />
           </div>
         </CardHeader>
         <CardContent>

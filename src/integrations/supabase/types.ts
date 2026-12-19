@@ -952,6 +952,7 @@ export type Database = {
           allowed_riders: string[] | null;
           company_id: string | null;
           created_at: string;
+          activity_log_access: boolean;
           dashboard_filters_edit_access: boolean;
           display_name: string | null;
           documents_access: string;
@@ -982,6 +983,7 @@ export type Database = {
           allowed_riders?: string[] | null;
           company_id?: string | null;
           created_at?: string;
+          activity_log_access?: boolean;
           dashboard_filters_edit_access?: boolean;
           display_name?: string | null;
           documents_access?: string;
@@ -1012,6 +1014,7 @@ export type Database = {
           allowed_riders?: string[] | null;
           company_id?: string | null;
           created_at?: string;
+          activity_log_access?: boolean;
           dashboard_filters_edit_access?: boolean;
           display_name?: string | null;
           documents_access?: string;
@@ -1533,6 +1536,7 @@ export type Database = {
       get_member_operating_cards_delete_access: { Args: { _user_id: string }; Returns: boolean };
       get_member_expiry_alerts_access: { Args: { _user_id: string }; Returns: boolean };
       get_member_dashboard_filters_edit_access: { Args: { _user_id: string }; Returns: boolean };
+      get_member_activity_log_access: { Args: { _user_id: string }; Returns: boolean };
       get_member_allowed_areas: { Args: { _user_id: string }; Returns: string[] };
       get_member_allowed_riders: { Args: { _user_id: string }; Returns: string[] };
       get_company_plan_overview_access: { Args: { _company_id: string }; Returns: boolean };

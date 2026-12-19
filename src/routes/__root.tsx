@@ -1,3 +1,4 @@
+import { clearPersistentState } from "@/lib/use-persistent-state";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Outlet,
@@ -195,6 +196,7 @@ function RootComponent() {
       currentUserId = nextUserId;
       void queryClient.cancelQueries();
       queryClient.clear();
+      if (hadOtherUser) clearPersistentState();
       if (!hadOtherUser) return;
       const onPrivatePage = /^\/(admin|super-admin)(\/|$)/.test(window.location.pathname);
       if (nextUserId === null) {

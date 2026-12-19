@@ -49,7 +49,7 @@ export const provisionLookerBot = createServerFn({ method: "POST" })
       .eq("company_id", data.companyId)
       .maybeSingle();
     if (rowErr) throw new Error(rowErr.message);
-    if (!row) throw new Error("الشركة دي مش متضافة في صفحة السحب");
+    if (!row) throw new Error("هذه الشركة غير مضافة في صفحة السحب");
 
     const password = randomPassword();
     let botId: string | null = row.bot_user_id ?? null;

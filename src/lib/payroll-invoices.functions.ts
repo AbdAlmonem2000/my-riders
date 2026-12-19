@@ -713,7 +713,7 @@ const UploadInvoiceSheetInput = z
     rows: z.array(RowSchema),
   })
   .refine((d) => d.iqamaColumn || d.idColumn, {
-    message: "لازم عمود رقم إقامة أو ID على الأقل",
+    message: "يجب وجود عمود رقم الإقامة أو الـ ID على الأقل",
   });
 
 export const uploadInvoiceSheet = createServerFn({ method: "POST" })
@@ -796,7 +796,7 @@ export const uploadInvoiceSheet = createServerFn({ method: "POST" })
     if (resolvedRows.length === 0) {
       throw new Error(
         malformed > 0
-          ? "الملف مش متقسّم لأعمدة صح — تأكد إن رقم الإقامة/الـ ID كل واحد في عمود مستقل (Excel) أو مفصول بفاصلة (CSV)."
+          ? "الملف غير مقسّم إلى أعمدة بشكل صحيح — تأكد من أن رقم الإقامة/الـ ID في عمود مستقل (Excel) أو مفصول بفاصلة (CSV)."
           : "لم يتم العثور على أي صفوف صالحة في الملف",
       );
     }
@@ -1708,7 +1708,7 @@ export const deleteInvoiceColumn = createServerFn({ method: "POST" })
     const target = (cols ?? []).find((c) => c.column_name === data.columnName);
     if (!target) throw new Error("العمود غير موجود في هذه الفاتورة");
     if (!target.is_manual && !target.formula) {
-      throw new Error("الأعمدة المرفوعة من شيت بتتشال بحذف الشيت نفسه");
+      throw new Error("تُحذف الأعمدة المرفوعة من شيت بحذف الشيت نفسه");
     }
     const dependent = (cols ?? []).find((c) => {
       const f = parseFormula(c.formula);
@@ -1720,7 +1720,7 @@ export const deleteInvoiceColumn = createServerFn({ method: "POST" })
     });
     if (dependent) {
       throw new Error(
-        `العمود ده مستخدم في العمود المحسوب "${dependent.column_name}" — احذفه الأول`,
+        `هذا العمود مستخدم في العمود المحسوب "${dependent.column_name}" — احذفه أولًا`,
       );
     }
 
@@ -1786,7 +1786,7 @@ export const updateInvoiceColumn = createServerFn({ method: "POST" })
     const patch: { column_name?: string; formula?: Json; note?: string | null } = {};
     if (renamed) patch.column_name = data.newName;
     if (data.formula) {
-      if (!target.formula) throw new Error("ده مش عمود محسوب");
+      if (!target.formula) throw new Error("هذا ليس عمودًا محسوبًا");
       // Operands must be columns that come BEFORE this one, so two
       // calculated columns can never depend on each other in a loop.
       const earlier = new Set(
@@ -1796,7 +1796,7 @@ export const updateInvoiceColumn = createServerFn({ method: "POST" })
       );
       for (const o of [data.formula.a, data.formula.b]) {
         if (o.kind === "column" && !earlier.has(o.column)) {
-          throw new Error(`العمود "${o.column}" لازم يكون قبل العمود ده`);
+          throw new Error(`العمود "${o.column}" يجب أن يكون قبل هذا العمود`);
         }
       }
       patch.formula = data.formula as unknown as Json;

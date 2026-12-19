@@ -1,3 +1,4 @@
+import { clearPersistentState } from "@/lib/use-persistent-state";
 import {
   createFileRoute,
   Link,
@@ -7,6 +8,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
+import { useLiveUpdates } from "@/lib/use-live-updates";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import {
@@ -24,12 +26,14 @@ import {
   FileSpreadsheet,
   FileText,
   FileWarning,
+  History,
   Landmark,
   LayoutDashboard,
   Loader2,
   Lock,
   Megaphone,
   PanelLeftClose,
+  Radio,
   User,
   UserCog,
   Users,
@@ -263,6 +267,7 @@ const NAV_TABS: NavEntry[] = [
       },
     ],
   },
+  { to: "/admin/live" as const, key: "admin.navLive" as const, icon: Radio, exact: false },
   { to: "/admin/riders" as const, key: "admin.navRiders" as const, icon: Users, exact: false },
   {
     key: "admin.navReports",
@@ -341,6 +346,12 @@ const NAV_TABS: NavEntry[] = [
     exact: false,
   },
   {
+    to: "/admin/activity" as const,
+    key: "admin.navActivity" as const,
+    icon: History,
+    exact: false,
+  },
+  {
     to: "/admin/company-profile" as const,
     key: "admin.navCompanyProfile" as const,
     icon: Landmark,
@@ -387,12 +398,14 @@ interface PagePermissions {
   expiryAlertsAccess: boolean;
   usersAccess: boolean;
   companyProfileAccess: boolean;
+  activityLogAccess: boolean;
 }
 const PAGE_ACCESS: Record<string, (d: PagePermissions) => boolean> = {
   "/admin": (d) => d.overviewAccess && d.overviewDailyAccess,
   "/admin/overview-monthly": (d) => d.overviewAccess,
   "/admin/overview-insights": (d) => d.overviewAccess && d.overviewDailyAccess,
   "/admin/riders": (d) => d.ridersAccess !== "none",
+  "/admin/live": (d) => d.ridersAccess !== "none",
   "/admin/reports": (d) => d.reportsAccess !== "none" && d.reportsDailyAccess,
   "/admin/reports-monthly": (d) => d.reportsAccess !== "none",
   "/admin/invoices": (d) => d.invoicesAccess !== "none",
@@ -405,6 +418,8 @@ const PAGE_ACCESS: Record<string, (d: PagePermissions) => boolean> = {
   "/admin/letters": (d) => d.lettersAccess !== "none",
   "/admin/notifications": (d) => d.notificationsAccess,
   "/admin/users": (d) => !d.isStaff && d.usersAccess,
+  // The main account already has the log on the Users page.
+  "/admin/activity": (d) => d.isStaff && d.activityLogAccess,
   "/admin/company-profile": (d) => !d.isStaff && d.companyProfileAccess,
 };
 
@@ -450,6 +465,8 @@ function AdminLayout() {
   });
 
   const isStaff = !!adminCheck.data?.isStaff;
+  // Any change saved anywhere shows on screen without a page reload.
+  useLiveUpdates(!!adminCheck.data?.isAdmin);
 
   const announcementsQuery = useQuery({
     queryKey: ["announcements"],
@@ -557,6 +574,21 @@ function AdminLayout() {
     enabled: !!adminCheck.data?.isAdmin && !isStaff,
     refetchInterval: 5 * 60_000,
   });
+  // The Live page's link state, for the pulsing dot on its nav item.
+  const liveStatusQuery = useQuery({
+    queryKey: ["hurrier-status"],
+    queryFn: async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { data, error } = await (supabase as any).rpc("get_hurrier_status");
+      if (error) throw error;
+      const row = (data as { status: string; last_synced_at: string | null }[] | null)?.[0];
+      return row ?? null;
+    },
+    enabled: !!adminCheck.data?.isAdmin && adminCheck.data?.ridersAccess !== "none",
+    refetchInterval: 2 * 60_000,
+  });
+  const liveConnected = liveStatusQuery.data?.status === "connected";
+
   const expiringCompanyDocsCount = useMemo(
     () =>
       (expiringCompanyDocsQuery.data ?? []).filter(
@@ -568,6 +600,7 @@ function AdminLayout() {
   const signOut = async () => {
     await queryClient.cancelQueries();
     queryClient.clear();
+    clearPersistentState();
     await supabase.auth.signOut();
     navigate({ to: "/auth", replace: true });
   };
@@ -704,6 +737,12 @@ function AdminLayout() {
       >
         <span className="relative shrink-0">
           <tab.icon className="h-4 w-4" />
+          {tab.to === "/admin/live" && liveConnected && (
+            <span className="absolute -end-1 -top-1 flex h-2.5 w-2.5">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-75 motion-reduce:animate-none" />
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full border border-background bg-emerald-500" />
+            </span>
+          )}
           {badgeCount > 0 && (
             <span
               title={t(badgeTooltipKey)}

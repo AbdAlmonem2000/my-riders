@@ -75,7 +75,8 @@ import { errText } from "@/lib/error-text";
 import { formatDateTime } from "@/lib/date-format";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
 import { fetchAllRows } from "@/lib/supabase-paginate";
-import { ActivityLogCard } from "@/components/activity-log-card";
+import { ActivityLogCard, ENTITY_LABEL_MAP } from "@/components/activity-log-card";
+import type { LastActivity } from "@/lib/company-staff.functions";
 
 export const Route = createFileRoute("/_authenticated/admin/users")({
   component: AdminUsers,
@@ -118,6 +119,8 @@ interface Permissions {
   // change the dashboard's shared column filters for everyone in the
   // company, not just view whatever the admin already picked.
   dashboardFiltersEditAccess: boolean;
+  // The company's activity log (who did what), on its own page.
+  activityLogAccess: boolean;
 }
 
 interface StaffRow extends Permissions {
@@ -125,6 +128,7 @@ interface StaffRow extends Permissions {
   email: string | null;
   displayName: string | null;
   lastSignInAt: string | null;
+  lastActivity: LastActivity | null;
   createdAt: string;
 }
 
@@ -430,6 +434,13 @@ function PermissionsFields({
         />
         {t("users.notificationsAccessLabel")}
       </label>
+      <label className="flex cursor-pointer items-center gap-2 text-sm">
+        <Checkbox
+          checked={value.activityLogAccess}
+          onCheckedChange={(v) => onChange({ ...value, activityLogAccess: !!v })}
+        />
+        {t("users.activityLogAccessLabel")}
+      </label>
       <div className="space-y-1.5">
         <Label className="text-xs">{t("users.areasLabel")}</Label>
         <AreasPicker
@@ -490,6 +501,7 @@ const DEFAULT_PERMISSIONS: Permissions = {
   operatingCardsDeleteAccess: false,
   expiryAlertsAccess: false,
   dashboardFiltersEditAccess: false,
+  activityLogAccess: false,
 };
 
 // Every page, every tier's top level, every area — the "grant all" shortcut
@@ -517,6 +529,7 @@ const ALL_ACCESS_PERMISSIONS: Permissions = {
   operatingCardsDeleteAccess: true,
   expiryAlertsAccess: true,
   dashboardFiltersEditAccess: true,
+  activityLogAccess: true,
 };
 
 function CreateStaffDialog({
@@ -998,6 +1011,9 @@ function AdminUsers() {
                       <TableHead className="whitespace-nowrap">
                         {t("users.tableLastSignIn")}
                       </TableHead>
+                      <TableHead className="min-w-[200px]">
+                        {t("users.tableLastActivity")}
+                      </TableHead>
                       <TableHead className="whitespace-nowrap text-end">
                         {t("users.tableActions")}
                       </TableHead>
@@ -1022,6 +1038,11 @@ function AdminUsers() {
                             {s.notificationsAccess && (
                               <Badge variant="secondary" className="text-[10px]">
                                 {t("admin.navNotifications")}
+                              </Badge>
+                            )}
+                            {s.activityLogAccess && (
+                              <Badge variant="secondary" className="text-[10px]">
+                                {t("admin.navActivity")}
                               </Badge>
                             )}
                             {s.ridersAccess !== "none" && (
@@ -1072,6 +1093,7 @@ function AdminUsers() {
                             )}
                             {!s.overviewAccess &&
                               !s.notificationsAccess &&
+                              !s.activityLogAccess &&
                               s.ridersAccess === "none" &&
                               s.reportsAccess === "none" &&
                               !accountsAccessSummary(s, t) &&
@@ -1118,6 +1140,46 @@ function AdminUsers() {
                           {s.lastSignInAt
                             ? formatDateTime(s.lastSignInAt)
                             : t("users.neverSignedIn")}
+                        </TableCell>
+                        <TableCell
+                          className="text-xs"
+                          data-sort={s.lastActivity?.at.slice(0, 10) ?? ""}
+                        >
+                          {s.lastActivity ? (
+                            <div className="space-y-0.5">
+                              <div>
+                                <span
+                                  className={
+                                    s.lastActivity.action === "delete"
+                                      ? "font-medium text-destructive"
+                                      : "font-medium"
+                                  }
+                                >
+                                  {s.lastActivity.action === "insert"
+                                    ? t("users.activityInsert")
+                                    : s.lastActivity.action === "delete"
+                                      ? t("users.activityDelete")
+                                      : t("users.activityUpdate")}
+                                </span>{" "}
+                                {ENTITY_LABEL_MAP[s.lastActivity.entity]?.[lang] ??
+                                  s.lastActivity.entity}
+                                {s.lastActivity.rowCount > 1 &&
+                                  ` (${s.lastActivity.rowCount} ${t("users.activityRows")})`}
+                              </div>
+                              {s.lastActivity.labels.length > 0 && (
+                                <div className="max-w-[260px] truncate text-muted-foreground">
+                                  {s.lastActivity.labels.join("، ")}
+                                </div>
+                              )}
+                              <div className="text-muted-foreground">
+                                {formatDateTime(s.lastActivity.at)}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">
+                              {t("users.noActivityYet")}
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell className="text-end">
                           <DropdownMenu>

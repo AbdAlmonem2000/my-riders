@@ -94,6 +94,8 @@ import {
   type SortState,
   GRID_TABLE,
 } from "@/components/accounts/shared";
+import { ClearFiltersButton } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 // A column whose values look numeric in most filled rows — candidates for a
 // deduction sheet's balance column.
@@ -385,8 +387,8 @@ function DeductionListView({
     candidates: string[];
     column: string;
   } | null>(null);
-  const [search, setSearch] = useState("");
-  const [sort, setSort] = useState<SortState>(null);
+  const [search, setSearch] = usePersistentState("deductionList.search", "");
+  const [sort, setSort] = usePersistentState<SortState>("deductionList.sort", null);
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   // Rows queued for deletion — the ticked ones, or a single row's trash icon.
   const [pendingDelete, setPendingDelete] = useState<string[] | null>(null);
@@ -740,6 +742,14 @@ function DeductionListView({
                     className="h-8 w-56 ps-8 text-xs"
                   />
                 </div>
+                <ClearFiltersButton
+                  show={search !== "" || sort !== null}
+                  onClear={() => {
+                    setSearch("");
+                    setSort(null);
+                  }}
+                  className="h-8"
+                />
                 <Button size="sm" variant="outline" onClick={handleExport} className="gap-1.5">
                   <Download className="h-3.5 w-3.5" />
                   {t("invoices.exportButton")}

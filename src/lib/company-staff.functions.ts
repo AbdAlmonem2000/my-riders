@@ -76,17 +76,48 @@ const PermissionsSchema = z.object({
   // dashboard-filters.functions.ts) for everyone in the company, not just
   // view whatever the admin already picked.
   dashboardFiltersEditAccess: z.boolean(),
+  // Lets this staff member read the company's activity log (who added,
+  // edited or deleted what) — the same log the main account sees.
+  activityLogAccess: z.boolean().default(false),
 });
+
+export interface LastActivity {
+  entity: string;
+  action: "insert" | "update" | "delete";
+  rowCount: number;
+  labels: string[];
+  at: string;
+}
 
 export const listCompanyStaff = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const companyId = await assertCompanyAdmin(context.supabase, context.userId);
-    const [{ data, error }, botId] = await Promise.all([
+    const [{ data, error }, botId, { data: recent }] = await Promise.all([
       context.supabase.rpc("company_admin_list_staff", { _company_id: companyId }),
       lookerBotId(context.supabase, companyId),
+      // The latest lines of the activity log, for each staff member's
+      // "last activity" on the Users page.
+      context.supabase
+        .from("company_activity_log")
+        .select("user_id, entity, action, row_count, labels, updated_at")
+        .eq("company_id", companyId)
+        .order("updated_at", { ascending: false })
+        .limit(2000),
     ]);
     if (error) throw new Error(error.message);
+    const lastActivityByUser = new Map<string, LastActivity>();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    for (const a of (recent ?? []) as any[]) {
+      if (lastActivityByUser.has(a.user_id)) continue;
+      lastActivityByUser.set(a.user_id, {
+        entity: a.entity as string,
+        action: a.action as "insert" | "update" | "delete",
+        rowCount: Number(a.row_count) || 0,
+        labels: (a.labels as string[] | null) ?? [],
+        at: a.updated_at as string,
+      });
+    }
     // The Looker pull account is managed from the super admin page only.
     return (
       (data ?? [])
@@ -120,6 +151,8 @@ export const listCompanyStaff = createServerFn({ method: "GET" })
             operatingCardsDeleteAccess: !!r.operating_cards_delete_access,
             expiryAlertsAccess: !!r.expiry_alerts_access,
             dashboardFiltersEditAccess: !!r.dashboard_filters_edit_access,
+            activityLogAccess: !!r.activity_log_access,
+            lastActivity: lastActivityByUser.get(r.user_id as string) ?? null,
             createdAt: r.created_at as string,
           }),
         )
@@ -187,6 +220,7 @@ export const createCompanyStaff = createServerFn({ method: "POST" })
       operating_cards_delete_access: data.operatingCardsDeleteAccess,
       expiry_alerts_access: data.expiryAlertsAccess,
       dashboard_filters_edit_access: data.dashboardFiltersEditAccess,
+      activity_log_access: data.activityLogAccess,
     });
     if (roleErr) {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -226,6 +260,7 @@ export const updateCompanyStaffPermissions = createServerFn({ method: "POST" })
         operating_cards_delete_access: data.operatingCardsDeleteAccess,
         expiry_alerts_access: data.expiryAlertsAccess,
         dashboard_filters_edit_access: data.dashboardFiltersEditAccess,
+        activity_log_access: data.activityLogAccess,
       })
       .eq("user_id", data.userId)
       .eq("role", "user")
@@ -296,8 +331,10 @@ export const deleteCompanyStaff = createServerFn({ method: "POST" })
   });
 
 // The company's activity log (see company_activity_log): who — the main
-// account or which staff member — added, edited or deleted what. Only the
-// company's main admin account can read it.
+// account or which staff member — added, edited or deleted what. The
+// company's main admin account reads it directly; a staff member granted
+// activityLogAccess reads it through the server (the table's RLS stays
+// admin-only), together with the names of everyone in it.
 export const listCompanyActivity = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator(
@@ -309,7 +346,11 @@ export const listCompanyActivity = createServerFn({ method: "POST" })
     ),
   )
   .handler(async ({ data, context }) => {
-    const companyId = await assertCompanyAdmin(context.supabase, context.userId);
+    const { data: adminCompany } = await context.supabase.rpc("get_user_company", {
+      _user_id: context.userId,
+    });
+    if (!adminCompany) return listActivityForStaff(context.supabase, context.userId, data);
+    const companyId = adminCompany as string;
     let q = context.supabase
       .from("company_activity_log")
       .select("id, user_id, entity, action, row_count, labels, fields, created_at, updated_at")
@@ -322,11 +363,19 @@ export const listCompanyActivity = createServerFn({ method: "POST" })
       lookerBotId(context.supabase, companyId),
     ]);
     // Before the migration runs the table doesn't exist yet.
-    if (error) return { adminUserId: context.userId, botUserId, ready: false, items: [] };
+    if (error)
+      return {
+        adminUserId: context.userId,
+        botUserId,
+        ready: false,
+        names: {} as Record<string, string>,
+        items: [],
+      };
     return {
       adminUserId: context.userId,
       botUserId,
       ready: true,
+      names: {} as Record<string, string>,
       items: (rows ?? []).map(
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (r: any) => ({
@@ -343,3 +392,90 @@ export const listCompanyActivity = createServerFn({ method: "POST" })
       ),
     };
   });
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function mapActivityRow(r: any) {
+  return {
+    id: String(r.id),
+    userId: r.user_id as string,
+    entity: r.entity as string,
+    action: r.action as "insert" | "update" | "delete",
+    rowCount: Number(r.row_count) || 0,
+    labels: (r.labels as string[] | null) ?? [],
+    fields: (r.fields as string[] | null) ?? [],
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+  };
+}
+
+async function listActivityForStaff(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  userId: string,
+  data: { userId: string | null; limit: number },
+) {
+  const [{ data: companyId }, { data: access }] = await Promise.all([
+    supabase.rpc("get_member_company", { _user_id: userId }),
+    supabase.rpc("get_member_activity_log_access", { _user_id: userId }),
+  ]);
+  if (!companyId || !access) throw new Error("غير مصرح: لا تملك صلاحية عرض سجل النشاط");
+  const { supabaseAdmin: typedAdmin } = await import("@/integrations/supabase/client.server");
+  // company_activity_log / looker_sync_companies aren't in the generated types.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const supabaseAdmin = typedAdmin as any;
+  let q = supabaseAdmin
+    .from("company_activity_log")
+    .select("id, user_id, entity, action, row_count, labels, fields, created_at, updated_at")
+    .eq("company_id", companyId as string)
+    .order("updated_at", { ascending: false })
+    .limit(data.limit);
+  if (data.userId) q = q.eq("user_id", data.userId);
+  const [{ data: rows, error }, { data: roles }, { data: bot }] = await Promise.all([
+    q,
+    supabaseAdmin
+      .from("user_roles")
+      .select("user_id, role, display_name")
+      .eq("company_id", companyId as string),
+    supabaseAdmin
+      .from("looker_sync_companies")
+      .select("bot_user_id")
+      .eq("company_id", companyId as string)
+      .maybeSingle(),
+  ]);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const roleRows = (roles ?? []) as any[];
+  const adminUserId =
+    (roleRows.find((r) => r.role === "admin")?.user_id as string | undefined) ?? null;
+  const botUserId = ((bot as { bot_user_id?: string | null } | null)?.bot_user_id ?? null) as
+    string | null;
+  // Staff names; a staff member without a display name falls back to their
+  // email (read with the service role — staff can't list auth users).
+  const names: Record<string, string> = {};
+  await Promise.all(
+    roleRows
+      .filter((r) => r.role === "user" && r.user_id !== botUserId)
+      .map(async (r) => {
+        if (r.display_name) {
+          names[r.user_id] = r.display_name;
+          return;
+        }
+        const { data: u } = await supabaseAdmin.auth.admin.getUserById(r.user_id);
+        if (u?.user?.email) names[r.user_id] = u.user.email;
+      }),
+  );
+  if (error)
+    return {
+      adminUserId,
+      botUserId,
+      ready: false,
+      names,
+      items: [] as ReturnType<typeof mapActivityRow>[],
+    };
+  return {
+    adminUserId,
+    botUserId,
+    ready: true,
+    names,
+    items: ((rows ?? []) as unknown[]).map(mapActivityRow),
+  };
+}

@@ -110,7 +110,7 @@ const UploadInput = z
     note: z.string().trim().max(2000).nullable().optional(),
   })
   .refine((d) => d.iqamaColumn || d.idColumn, {
-    message: "لازم عمود رقم إقامة أو ID على الأقل",
+    message: "يجب وجود عمود رقم الإقامة أو الـ ID على الأقل",
   })
   .refine(
     (d) => {
@@ -374,7 +374,7 @@ export const uploadReport = createServerFn({ method: "POST" })
         // Nothing usable in the sheet — the outer catch below undoes the
         // report row it just created (never one we were only merging into).
         throw new Error(
-          "الملف مش متقسّم لأعمدة صح — تأكد إن رقم الإقامة/الـ ID كل واحد في عمود مستقل (Excel) أو مفصول بفاصلة (CSV).",
+          "الملف غير مقسّم إلى أعمدة بشكل صحيح — تأكد من أن رقم الإقامة/الـ ID في عمود مستقل (Excel) أو مفصول بفاصلة (CSV).",
         );
       }
 
@@ -1037,6 +1037,9 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
     let operatingCardsExportAccess = true;
     let operatingCardsDeleteAccess = true;
     let expiryAlertsAccess = true;
+    // The activity log ("who did what"): always for the real admin (on the
+    // Users page), a per-staff permission otherwise.
+    let activityLogAccess = true;
     // Users and Company Profile are never a staff permission — a staff
     // account simply never sees them, so these two only ever matter for a
     // real company admin (gated below by the plan).
@@ -1083,6 +1086,7 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
           { data: operatingCardsDelete },
           { data: expiryAlerts },
           { data: dashboardFiltersEdit },
+          { data: activityLog },
           { data: areas },
           { data: ridersAllowList },
         ] = await Promise.all([
@@ -1105,6 +1109,8 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
           supabase.rpc("get_member_operating_cards_delete_access", { _user_id: userId }),
           supabase.rpc("get_member_expiry_alerts_access", { _user_id: userId }),
           supabase.rpc("get_member_dashboard_filters_edit_access", { _user_id: userId }),
+          // Before the migration runs the function doesn't exist: no access.
+          supabase.rpc("get_member_activity_log_access", { _user_id: userId }),
           supabase.rpc("get_member_allowed_areas", { _user_id: userId }),
           supabase.rpc("get_member_allowed_riders", { _user_id: userId }),
         ]);
@@ -1127,6 +1133,7 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
         operatingCardsDeleteAccess = !!operatingCardsDelete;
         expiryAlertsAccess = !!expiryAlerts;
         canEditDashboardFilters = !!dashboardFiltersEdit;
+        activityLogAccess = !!activityLog;
         allowedAreas = (areas as string[] | null) ?? null;
         allowedRiders = (ridersAllowList as string[] | null) ?? null;
       }
@@ -1250,6 +1257,7 @@ export const checkIsAdmin = createServerFn({ method: "GET" })
       operatingCardsDeleteAccess,
       expiryAlertsAccess,
       canEditDashboardFilters,
+      activityLogAccess,
       dashboardFilters,
       usersAccess,
       companyProfileAccess,
@@ -1288,7 +1296,7 @@ const SalaryLinkSchema = z.object({
 export type SalaryLink = z.infer<typeof SalaryLinkSchema>;
 
 const MISSING_LINK_COLUMN =
-  "ربط التقرير بالرواتب محتاج تحديث قاعدة البيانات الأول (عمود salary_link).";
+  "يتطلب ربط التقرير بالرواتب تحديث قاعدة البيانات أولًا (عمود salary_link).";
 
 export const setSheetSalaryLink = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])

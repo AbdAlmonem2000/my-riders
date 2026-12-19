@@ -3,6 +3,8 @@ import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { DEFAULT_SORT, SortPicker, sortRows, type SortState } from "@/components/sort-picker";
+import { ClearFiltersButton } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 import { toast } from "sonner";
 import {
   Ban,
@@ -50,7 +52,10 @@ import {
 import { AreaFilterPicker } from "@/components/area-filter-picker";
 import { ExtraFilterPickers } from "@/components/extra-filter-picker";
 import {
+  activeExtraFilterCount,
   buildExtraFilterOptions,
+  countBy,
+  extraFacetCount,
   matchesExtraFilter,
   type ExtraFilterState,
 } from "@/lib/rider-extra-filter";
@@ -921,10 +926,30 @@ function AdminRiders() {
   const [rosterFile, setRosterFile] = useState<File | null>(null);
   const [rosterUploading, setRosterUploading] = useState(false);
   const rosterFileRef = useRef<HTMLInputElement>(null);
-  const [riderSearch, setRiderSearch] = useState("");
-  const [riderSort, setRiderSort] = useState<SortState>(DEFAULT_SORT);
-  const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
-  const [extraFilter, setExtraFilter] = useState<ExtraFilterState>({});
+  // Remembered in this browser — still set after leaving the page or
+  // signing out and in again, until cleared.
+  const [riderSearch, setRiderSearch] = usePersistentState("riders.search", "");
+  const [riderSort, setRiderSort] = usePersistentState<SortState>("riders.sort", DEFAULT_SORT);
+  const [areaFilter, setAreaFilter] = usePersistentState<Set<string>>("riders.areas", new Set());
+  const [extraFilter, setExtraFilter] = usePersistentState<ExtraFilterState>("riders.extra", {});
+  // The riders a picked staff member is limited to (empty = no limit).
+  const [userRiders, setUserRiders] = usePersistentState<Set<string>>(
+    "riders.userRiders",
+    new Set(),
+  );
+  const filtersActive =
+    userRiders.size > 0 ||
+    riderSearch.trim() !== "" ||
+    riderSort.field !== "none" ||
+    areaFilter.size > 0 ||
+    activeExtraFilterCount(extraFilter) > 0;
+  const clearFilters = () => {
+    setRiderSearch("");
+    setRiderSort(DEFAULT_SORT);
+    setAreaFilter(new Set());
+    setUserRiders(new Set());
+    setExtraFilter({});
+  };
   const extraFilterOptions = useMemo(
     () => buildExtraFilterOptions(ridersQuery.data ?? []),
     [ridersQuery.data],
@@ -1040,9 +1065,10 @@ function AdminRiders() {
     }
   };
 
-  const filteredRiders = useMemo(() => {
-    const rows = ridersQuery.data ?? [];
-    let result = rows;
+  // Search + user — the filters no picker counts against. The area and
+  // extra pickers count against this plus each other's picks.
+  const commonRiders = useMemo(() => {
+    let result = ridersQuery.data ?? [];
     const q = riderSearch.trim().toLowerCase();
     if (q) {
       result = result.filter((r) => {
@@ -1055,14 +1081,35 @@ function AdminRiders() {
         return haystack.some((v) => (v ?? "").toLowerCase().includes(q));
       });
     }
-    if (areaFilter.size > 0) {
-      result = result.filter((r) => areaFilter.has(r.area?.trim() || ""));
+    if (userRiders.size > 0) {
+      result = result.filter((r) => userRiders.has(r.id));
     }
-    result = result.filter((r) => matchesExtraFilter(r.extra, extraFilter));
-    return sortRows(result, riderSort, (r, f) =>
-      f === "name" ? r.rider_name : f === "iqama" ? r.iqama_number : r.id_number,
-    );
-  }, [ridersQuery.data, riderSearch, areaFilter, extraFilter, riderSort]);
+    return result;
+  }, [ridersQuery.data, riderSearch, userRiders]);
+  const areaPass = (r: { area: string | null }) =>
+    areaFilter.size === 0 || areaFilter.has(r.area?.trim() || "");
+  const areaCounts = useMemo(
+    () =>
+      countBy(
+        commonRiders.filter((r) => matchesExtraFilter(r.extra, extraFilter)),
+        (r) => r.area?.trim() || "",
+      ),
+    [commonRiders, extraFilter],
+  );
+  const extraFacetRows = useMemo(
+    () => commonRiders.filter(areaPass),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commonRiders, areaFilter],
+  );
+  const filteredRiders = useMemo(
+    () =>
+      sortRows(
+        extraFacetRows.filter((r) => matchesExtraFilter(r.extra, extraFilter)),
+        riderSort,
+        (r, f) => (f === "name" ? r.rider_name : f === "iqama" ? r.iqama_number : r.id_number),
+      ),
+    [extraFacetRows, extraFilter, riderSort],
+  );
 
   const allVisibleSelected =
     filteredRiders.length > 0 && filteredRiders.every((r) => selectedIds.has(r.id));
@@ -1355,7 +1402,13 @@ function AdminRiders() {
             <div className="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm font-medium">
                 {t("admin.registeredRidersTitle")}{" "}
-                <span className="text-muted-foreground">({filteredRiders.length})</span>
+                <span className="text-muted-foreground">
+                  (
+                  {filteredRiders.length === (ridersQuery.data?.length ?? 0)
+                    ? filteredRiders.length
+                    : `${filteredRiders.length} ${t("filters.outOf")} ${ridersQuery.data?.length ?? 0}`}
+                  )
+                </span>
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <ViewModeToggle mode={viewMode} onChange={setViewMode} />
@@ -1477,12 +1530,16 @@ function AdminRiders() {
                       areas={areas}
                       selected={areaFilter}
                       onChange={setAreaFilter}
+                      counts={areaCounts}
                       t={t}
                     />
                   )}
                   {!isStaff && (
                     <UserFilterPicker
                       onPickAreas={(a) => setAreaFilter(a ? new Set(a) : new Set())}
+                      onPickRiders={(ids) => setUserRiders(ids ? new Set(ids) : new Set())}
+                      selectedAreas={areaFilter}
+                      selectedRiders={userRiders}
                       t={t}
                     />
                   )}
@@ -1490,9 +1547,11 @@ function AdminRiders() {
                     options={extraFilterOptions}
                     state={extraFilter}
                     onChange={setExtraFilter}
+                    countFor={(k, v) => extraFacetCount(extraFacetRows, extraFilter, k, v)}
                     t={t}
                   />
                   <SortPicker value={riderSort} onChange={setRiderSort} t={t} />
+                  <ClearFiltersButton show={filtersActive} onClear={clearFilters} />
                 </div>
                 {canEditRiders && filteredRiders.length > 0 && (
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2">

@@ -73,6 +73,8 @@ import { errText } from "@/lib/error-text";
 import { useLanguage, type TranslationKey } from "@/lib/i18n";
 import { usePushDispatch } from "@/lib/push-client";
 import { fetchAllRows } from "@/lib/supabase-paginate";
+import { ClearOneButton, ResultCount } from "@/components/clear-filters-button";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 export const Route = createFileRoute("/_authenticated/admin/letters")({
   component: AdminLetters,
@@ -404,7 +406,7 @@ function AdminLetters() {
       ),
   });
 
-  const [savedSearch, setSavedSearch] = useState("");
+  const [savedSearch, setSavedSearch] = usePersistentState("letters.savedSearch", "");
   const filteredLetters = useMemo(() => {
     const rows = lettersQuery.data ?? [];
     const q = savedSearch.trim().toLowerCase();
@@ -729,15 +731,23 @@ function AdminLetters() {
           )}
           {lettersQuery.data && lettersQuery.data.length > 0 && (
             <>
-              <div className="relative mb-3">
-                <Search className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={savedSearch}
-                  onChange={(e) => setSavedSearch(e.target.value)}
-                  placeholder={t("letters.savedSearchPlaceholder")}
-                  className="pe-9"
-                />
+              <div className="mb-3 flex items-center gap-1">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={savedSearch}
+                    onChange={(e) => setSavedSearch(e.target.value)}
+                    placeholder={t("letters.savedSearchPlaceholder")}
+                    className="pe-9"
+                  />
+                </div>
+                <ClearOneButton show={savedSearch !== ""} onClear={() => setSavedSearch("")} />
               </div>
+              <ResultCount
+                shown={filteredLetters.length}
+                total={lettersQuery.data?.length ?? 0}
+                className="mb-2"
+              />
               {filteredLetters.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   {t("letters.savedSearchNoResults")}

@@ -11,7 +11,11 @@ import {
   type RiderIdentity,
 } from "@/lib/rider-identity";
 import { fetchAllRows } from "@/lib/supabase-paginate";
-import { mirrorPhotoToDocument, publicPhotoPath } from "@/lib/documents.functions";
+import {
+  mirrorPhotoToDocument,
+  publicPhotoPath,
+  removePersonalPhotoDocument,
+} from "@/lib/documents.functions";
 
 // A photo set from the rider's data is the same photo as the rider's
 // "الصورة الشخصية" document — copied there too, so both stay one image.
@@ -46,7 +50,7 @@ const RosterInput = z
     rows: z.array(RowSchema),
   })
   .refine((d) => d.iqamaColumn || d.idColumn, {
-    message: "لازم عمود رقم إقامة أو ID عشان النظام يقدر يحدد كل مندوب",
+    message: "يجب وجود عمود رقم الإقامة أو الـ ID ليتمكن النظام من تحديد كل مندوب",
   });
 
 type ExistingRider = RiderIdentity & {
@@ -71,7 +75,7 @@ function normalizeRiderFields(d: z.infer<typeof RiderFieldsInput>) {
   const iqama = d.iqamaNumber?.trim() || null;
   const idNumber = d.idNumber?.trim() || null;
   if (!iqama && !idNumber) {
-    throw new Error("لازم رقم إقامة أو ID على الأقل");
+    throw new Error("يجب إدخال رقم الإقامة أو الـ ID على الأقل");
   }
   return {
     iqama,
@@ -285,7 +289,7 @@ export const uploadRoster = createServerFn({ method: "POST" })
 
     if (inserts.length === 0 && updates.length === 0 && malformed > 0) {
       throw new Error(
-        "الملف مش متقسّم لأعمدة صح — تأكد إن رقم الإقامة/الـ ID كل واحد في عمود مستقل (Excel) أو مفصول بفاصلة (CSV).",
+        "الملف غير مقسّم إلى أعمدة بشكل صحيح — تأكد من أن رقم الإقامة/الـ ID في عمود مستقل (Excel) أو مفصول بفاصلة (CSV).",
       );
     }
 
@@ -510,10 +514,10 @@ export const createRider = createServerFn({ method: "POST" })
 
     const clash = await findIdentityClash(supabase, companyId, iqama, idNumber, null);
     if (clash.iqama) {
-      throw new Error("مندوب بنفس رقم الإقامة موجود بالفعل — عدّل عليه بدل إضافته من جديد");
+      throw new Error("مندوب بنفس رقم الإقامة موجود بالفعل — عدّل بياناته بدلًا من إضافته مجددًا");
     }
     if (clash.id) {
-      throw new Error("مندوب بنفس الـ ID موجود بالفعل — عدّل عليه بدل إضافته من جديد");
+      throw new Error("مندوب بنفس الـ ID موجود بالفعل — عدّل بياناته بدلًا من إضافته مجددًا");
     }
 
     const { data: created, error } = await supabase
@@ -570,10 +574,10 @@ export const updateRider = createServerFn({ method: "POST" })
     ]);
     const previousPhoto = (current?.photo_url as string | null | undefined) ?? null;
     if (clash.iqama) {
-      throw new Error("رقم الإقامة ده مستخدم بالفعل لمندوب تاني");
+      throw new Error("رقم الإقامة هذا مستخدم بالفعل لمندوب آخر");
     }
     if (clash.id) {
-      throw new Error("الـ ID ده مستخدم بالفعل لمندوب تاني");
+      throw new Error("الـ ID هذا مستخدم بالفعل لمندوب آخر");
     }
 
     const { data: updated, error } = await supabase
@@ -594,6 +598,16 @@ export const updateRider = createServerFn({ method: "POST" })
       throw new Error("لم يتم تحديث المندوب — تأكد أنه يتبع شركتك");
     }
     if (photo && photo !== previousPhoto) await linkPhotoToDocument(companyId, data.riderId, photo);
+    // Photo removed from the rider's data → the "personal photo" document
+    // goes too, or the photo sync would put it straight back.
+    if (!photo && previousPhoto) {
+      try {
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        await removePersonalPhotoDocument(supabaseAdmin, companyId, data.riderId);
+      } catch (err) {
+        console.error("removePersonalPhotoDocument", data.riderId, err);
+      }
+    }
     return { ok: true };
   });
 

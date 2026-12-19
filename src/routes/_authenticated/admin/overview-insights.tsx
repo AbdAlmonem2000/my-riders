@@ -36,6 +36,8 @@ import {
 import { DateInputDMY } from "@/components/date-input-dmy";
 import { AreaFilterPicker } from "@/components/area-filter-picker";
 import { fetchAllRows } from "@/lib/supabase-paginate";
+import { usePersistentState } from "@/lib/use-persistent-state";
+import { ClearFiltersButton } from "@/components/clear-filters-button";
 import { useRiderReportsRows } from "@/lib/use-rider-reports-rows";
 import { reportDateLabel } from "@/lib/month-label";
 import { HIGHLIGHT_KEYS } from "@/lib/rider-metrics";
@@ -68,6 +70,7 @@ const DEFAULT_SETTINGS: Settings = {
 };
 
 function loadSettings(): Settings {
+  if (typeof window === "undefined") return DEFAULT_SETTINGS;
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<Settings>) };
@@ -267,14 +270,14 @@ function OverviewInsights() {
 
   // Default range: the latest month that has a daily report, day 1 → its end.
   const latest = reports[0] ?? null;
-  const [rangeFrom, setRangeFrom] = useState("");
-  const [rangeTo, setRangeTo] = useState("");
+  const [rangeFrom, setRangeFrom] = usePersistentState("insights.from", "");
+  const [rangeTo, setRangeTo] = usePersistentState("insights.to", "");
   useEffect(() => {
     if (rangeFrom || rangeTo || !latest) return;
     const last = new Date(Date.UTC(latest.year, latest.month, 0)).getUTCDate();
     setRangeFrom(`${latest.year}-${pad(latest.month)}-01`);
     setRangeTo(`${latest.year}-${pad(latest.month)}-${pad(last)}`);
-  }, [latest, rangeFrom, rangeTo]);
+  }, [latest, rangeFrom, rangeTo, setRangeFrom, setRangeTo]);
 
   const inRange = useMemo(() => {
     if (!rangeFrom || !rangeTo || rangeFrom > rangeTo) return [];
@@ -288,7 +291,25 @@ function OverviewInsights() {
       .sort((a, b) => a.iso.localeCompare(b.iso));
   }, [reports, rangeFrom, rangeTo]);
 
-  const reportIds = useMemo(() => inRange.map((r) => r.id), [inRange]);
+  // Every day report of the month(s) the period falls in. Absence needs
+  // them to know who is on the team: picking a single day (16 → 16) must
+  // still list whoever worked other days that month but not on the 16th —
+  // otherwise the team would be only that day's riders and nobody absent.
+  const monthReports = useMemo(() => {
+    if (!rangeFrom || !rangeTo || rangeFrom > rangeTo) return [];
+    const fromYm = rangeFrom.slice(0, 7);
+    const toYm = rangeTo.slice(0, 7);
+    return reports
+      .filter((r) => {
+        if (r.day == null) return false;
+        const ym = `${r.year}-${pad(r.month)}`;
+        return ym >= fromYm && ym <= toYm;
+      })
+      .map((r) => ({ ...r, iso: `${r.year}-${pad(r.month)}-${pad(r.day!)}` }))
+      .sort((a, b) => a.iso.localeCompare(b.iso));
+  }, [reports, rangeFrom, rangeTo]);
+
+  const reportIds = useMemo(() => monthReports.map((r) => r.id), [monthReports]);
   const { currentRowsQuery } = useRiderReportsRows(reportIds, []);
 
   const riderMeta = useMemo(() => {
@@ -312,10 +333,11 @@ function OverviewInsights() {
       ].sort((a, b) => a.localeCompare(b, "ar")),
     [ridersQuery.data],
   );
-  const [areaFilter, setAreaFilter] = useState<Set<string>>(new Set());
-  const [search, setSearch] = useState("");
+  const [areaFilter, setAreaFilter] = usePersistentState<Set<string>>("insights.areas", new Set());
+  const [search, setSearch] = usePersistentState("insights.search", "");
 
-  const rows = useMemo(
+  // The whole month(s), area-filtered — only absence's team reads these.
+  const monthRows = useMemo(
     () =>
       currentRowsQuery.data.filter(
         (r) =>
@@ -323,6 +345,11 @@ function OverviewInsights() {
       ),
     [currentRowsQuery.data, areaFilter, riderMeta],
   );
+  // Just the picked period — everything else on the page.
+  const rows = useMemo(() => {
+    const ids = new Set(inRange.map((r) => r.id));
+    return monthRows.filter((r) => ids.has(r.report_id));
+  }, [monthRows, inRange]);
 
   const columns = useMemo(() => {
     const set = new Set<string>();
@@ -330,8 +357,9 @@ function OverviewInsights() {
     return [...set];
   }, [rows]);
 
-  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
-  useEffect(() => setSettings(loadSettings()), []);
+  // Read at once (this page only renders in the browser), so the picked
+  // columns are there from the first render.
+  const [settings, setSettings] = useState<Settings>(loadSettings);
   const update = (patch: Partial<Settings>) =>
     setSettings((prev) => {
       const next = { ...prev, ...patch };
@@ -352,16 +380,16 @@ function OverviewInsights() {
     : guessColumn(columns, HIGHLIGHT_KEYS.total);
   const presenceColumn = columns.includes(settings.presenceColumn) ? settings.presenceColumn : "";
 
-  // rows grouped by report (= by day)
+  // rows grouped by report (= by day), for every day of the month(s)
   const rowsByReport = useMemo(() => {
     const m = new Map<string, typeof rows>();
-    for (const r of rows) {
+    for (const r of monthRows) {
       const list = m.get(r.report_id);
       if (list) list.push(r);
       else m.set(r.report_id, [r]);
     }
     return m;
-  }, [rows]);
+  }, [monthRows]);
 
   const q = search.trim().toLowerCase();
   const matchesSearch = (riderId: string) => {
@@ -374,24 +402,27 @@ function OverviewInsights() {
     reportDateLabel(r.day!, r.month, r.year, lang);
 
   // ---------------- Absence ----------------
-  // A rider counts as "in the team" for this period if they worked at least
-  // one day in it. On every day, whoever of them didn't work that day is
-  // absent — so 50 on day 1 and 48 on day 2 lists the 2 missing on day 2,
-  // and 48 then 50 lists the 2 who were missing on day 1.
+  // A rider counts as "in the team" if they worked at least one day in the
+  // month(s) the period falls in. On every day of the period, whoever of
+  // them didn't work that day is absent — so 50 on day 1 and 48 on day 2
+  // lists the 2 missing on day 2, and 48 then 50 lists the 2 who were
+  // missing on day 1. Picking just one day shows the same absences as that
+  // day has in the whole-month view.
   const absence = useMemo(() => {
-    const presentByDay = inRange.map((rep) => {
+    const presentOn = (repId: string) => {
       const set = new Set<string>();
-      for (const r of rowsByReport.get(rep.id) ?? []) {
+      for (const r of rowsByReport.get(repId) ?? []) {
         if (presenceColumn) {
           const n = parseHours(rowData(r.data)[presenceColumn]);
           if (n === null || n <= 0) continue;
         }
         set.add(r.rider_id);
       }
-      return { rep, present: set };
-    });
+      return set;
+    };
     const team = new Set<string>();
-    for (const d of presentByDay) for (const id of d.present) team.add(id);
+    for (const rep of monthReports) for (const id of presentOn(rep.id)) team.add(id);
+    const presentByDay = inRange.map((rep) => ({ rep, present: presentOn(rep.id) }));
     const absentDays = new Map<string, string[]>();
     const days = presentByDay.map(({ rep, present }) => {
       const absent = [...team].filter((id) => !present.has(id));
@@ -404,7 +435,7 @@ function OverviewInsights() {
     });
     return { team, days, absentDays };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inRange, rowsByReport, presenceColumn, lang]);
+  }, [inRange, monthReports, rowsByReport, presenceColumn, lang]);
   const [openDay, setOpenDay] = useState<string | null>(null);
 
   // ---------------- Hours ----------------
@@ -428,7 +459,10 @@ function OverviewInsights() {
     }
     return { perDay, perRider };
   }, [inRange, rowsByReport, hoursColumn, settings.hoursThreshold]);
-  const [hoursView, setHoursView] = useState<"riders" | "days">("riders");
+  const [hoursView, setHoursView] = usePersistentState<"riders" | "days">(
+    "insights.hoursView",
+    "riders",
+  );
 
   // ---------------- Target ----------------
   // Expected-by-now = target × (days covered so far ÷ target days): a rider
@@ -461,9 +495,30 @@ function OverviewInsights() {
     list.sort((a, b) => b.orders - a.orders);
     return { list, expected, elapsed, remainingDays, tgt };
   }, [rows, ordersColumn, inRange.length, settings.target, settings.targetDays]);
-  const [targetFilter, setTargetFilter] = useState<"all" | "done" | "onTrack" | "behind">("all");
+  const [targetFilter, setTargetFilter] = usePersistentState<"all" | "done" | "onTrack" | "behind">(
+    "insights.targetFilter",
+    "all",
+  );
 
-  const [tab, setTab] = useState<Tab>("absence");
+  const [tab, setTab] = usePersistentState<Tab>("insights.tab", "absence");
+
+  // Back to the whole latest month, every area, no search, no status pick.
+  const defaultFrom = latest ? `${latest.year}-${pad(latest.month)}-01` : "";
+  const defaultTo = latest
+    ? `${latest.year}-${pad(latest.month)}-${pad(new Date(Date.UTC(latest.year, latest.month, 0)).getUTCDate())}`
+    : "";
+  const filtersActive =
+    areaFilter.size > 0 ||
+    search.trim() !== "" ||
+    targetFilter !== "all" ||
+    (!!defaultFrom && (rangeFrom !== defaultFrom || rangeTo !== defaultTo));
+  const clearFilters = () => {
+    setAreaFilter(new Set());
+    setSearch("");
+    setTargetFilter("all");
+    setRangeFrom(defaultFrom);
+    setRangeTo(defaultTo);
+  };
 
   // Downloads what the open tab shows (same period, area filter and search)
   // as an Excel file — each sheet with the rider's name, Iqama, ID and area.
@@ -619,6 +674,7 @@ function OverviewInsights() {
               className="pe-9"
             />
           </div>
+          <ClearFiltersButton show={filtersActive} onClear={clearFilters} />
           <div className="text-xs text-muted-foreground lg:ms-auto">
             {tr("insights.daysInRange")}: <b>{inRange.length}</b>
           </div>

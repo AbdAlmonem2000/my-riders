@@ -23,6 +23,7 @@ import { formatDate, formatDateTime } from "@/lib/date-format";
 import { errText } from "@/lib/error-text";
 import { useLanguage } from "@/lib/i18n";
 import { LookerGoogleLogin } from "@/components/looker-google-login";
+import { LookerAutoPullSchedule } from "@/components/looker-auto-pull-schedule";
 import { LookerRunningPull, LookerStoppedPull } from "@/components/looker-sync-progress";
 import { isProgress, missingDays, type SyncProgress } from "@/lib/looker-progress";
 
@@ -347,6 +348,8 @@ export function LookerSyncCard() {
             disabled={sending}
           />
         )}
+
+        <LookerAutoPullSchedule companyId={agent.company_id} />
 
         <LookerGoogleLogin
           companyId={agent.company_id}

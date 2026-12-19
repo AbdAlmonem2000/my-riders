@@ -1,4 +1,6 @@
+import { clearPersistentState } from "@/lib/use-persistent-state";
 import { createFileRoute, Link, Outlet, useNavigate } from "@tanstack/react-router";
+import { useLiveUpdates } from "@/lib/use-live-updates";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -71,10 +73,12 @@ function SuperAdminLayout() {
   const isAdminFn = useServerFn(checkIsAdmin);
 
   const check = useQuery({ queryKey: ["is-admin"], queryFn: () => isAdminFn() });
+  useLiveUpdates(!!check.data?.isSuperAdmin);
 
   const signOut = async () => {
     await queryClient.cancelQueries();
     queryClient.clear();
+    clearPersistentState();
     await supabase.auth.signOut();
     navigate({ to: "/auth", replace: true });
   };

@@ -739,7 +739,7 @@ function CompaniesPage() {
                 const c = companies.data?.find((x) => x.id === confirmSuspendId);
                 if (!c) return "";
                 return lang === "ar"
-                  ? `هيتم إيقاف وصول شركة "${c.name}" وكل المناديب اللي تابعين ليها فورًا. تقدر تفعّل الوصول تاني في أي وقت.`
+                  ? `سيتم إيقاف وصول شركة "${c.name}" وجميع المناديب التابعين لها فورًا. يمكنك إعادة تفعيل الوصول في أي وقت.`
                   : `Access for "${c.name}" and all its riders will be blocked immediately. You can re-activate it anytime.`;
               })()}
             </AlertDialogDescription>
